@@ -1,6 +1,6 @@
 extends SceneTree
 ## Real-GPU checks for distant-star refraction and the deliberately separate
-## collected shield versus finger-held resistance warp. Saves use a disposable
+## collected shield versus individual outward tap waves. Saves use a disposable
 ## path, and fixed clocks make pixel comparisons independent of normal travel.
 var game: Node2D
 var directory: String
@@ -105,12 +105,18 @@ func run() -> void:
 	check(not game.shield_visual.player_surface.visible and not player_warp_present(), "automatic gravity hazard protection never impersonates a collected shield")
 	game.combat.press(91,game.ship.position)
 	game.shield_visual.step(0.0)
-	check(game.combat.gravity_touch_active() and player_warp_present() and not game.shield_visual.player_surface.visible, "gravity press shows only a held-finger warp")
+	check(game.combat.gravity_touch_active() and game.combat.warp_pulses.size()==1 and not player_warp_present() and not game.shield_visual.player_surface.visible, "gravity press emits one wave without a standing shield")
+	game.combat.advance_tap_ripples(0.12)
 	await capture("04-resistance-held")
+	var held_wave: Vector4 = game.combat.tap_ripple_parameters()[0]
 	game.combat.release(91,game.ship.position)
 	game.shield_visual.step(0.0)
-	check(not game.combat.gravity_touch_active() and not player_warp_present() and not game.shield_visual.player_surface.visible, "resistance warp disappears on release without a lingering tap ring")
+	check(not game.combat.gravity_touch_active() and game.combat.tap_ripple_parameters()[0]==held_wave and not player_warp_present() and not game.shield_visual.player_surface.visible, "released tap keeps its independent wave without collected immunity")
 	await capture("05-resistance-released")
+	game.combat.advance_tap_ripples(0.20)
+	check(game.combat.tap_ripple_parameters()[0].z>held_wave.z, "released wave continues outward")
+	await capture("06-resistance-expanding")
+	game.combat.advance_tap_ripples(game.combat.TAP_RIPPLE_SECONDS)
 	var before_motion := await capture("06-hole-ripples-first")
 	game.visual_time += 0.45
 	well.animation_time += 0.45

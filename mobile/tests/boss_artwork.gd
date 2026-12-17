@@ -52,8 +52,7 @@ func run() -> void:
 		boss.body_position = Vector2(270, 330)
 		boss.animation_time = 2.5
 		boss.refresh_artwork()
-		var image: Image = boss.artwork.surface.texture.get_image()
-		check(image.get_pixel(0,0).a < 0.01 and image.get_pixel(image.get_width()-1,0).a < 0.01, kind + " hull keeps a transparent background")
+		check(boss.artwork.model.viewport.transparent_bg and boss.artwork.surface.texture==boss.artwork.model.texture(),kind+" hull uses a transparent live 3D render")
 		check(boss.visual_hull_radius()*2.0 > game.ship.Artwork.size_for(0).x*3.0, kind + " is visibly more than three player hulls across")
 		check(boss.shield_radius() > boss.visual_hull_radius() and boss.guard_orbit_radii().y > boss.shield_radius(), kind + " shield and guards clear the enlarged hull")
 		await capture(kind + "-intact")

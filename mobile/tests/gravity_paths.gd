@@ -38,7 +38,7 @@ func run() -> void:
 	game.set_physics_process(false)
 	game.sound.enabled=false
 	game.progress.vibration_enabled=false
-	for kind in ["bullet","plasma","rocket","doom"]:
+	for kind in ["bullet","plasma","rocket"]:
 		fresh()
 		var well:=field("black",Vector2(270,410))
 		var shot: Node2D=game.weapons.spawn_shot(game,Vector2(360,630),Vector2.UP*(660.0 if kind=="rocket" else 850.0))

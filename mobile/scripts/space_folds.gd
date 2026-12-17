@@ -4,10 +4,13 @@ extends ColorRect
 
 const MAX_LENSES := 8
 const MAX_STRANDS := 6
+const MAX_TAP_RIPPLES := 16
+const SOLAR_WIND_PARALLAX := 0.5
 const PlayerWell = preload("res://scripts/player_well.gd")
 const FoldShader = preload("res://shaders/space_folds.gdshader")
 var lens_count := 0
 var strand_count := 0
+var tap_ripple_count := 0
 var white_edge_strength := 0.0
 var white_edge_release := 0.0
 
@@ -20,7 +23,11 @@ func _init() -> void:
 
 ## Pack visible lens and tether geometry into fixed-size shader arrays, keeping GPU work bounded.
 func update_effects(game: Node2D) -> void:
-	size = game.arena
+	var view_bounds: Rect2 = game.visible_playfield()
+	size = view_bounds.size
+	position = view_bounds.position
+	material.set_shader_parameter("camera_left", position.x)
+	material.set_shader_parameter("wind_pan", (position.x - (game.arena.x-size.x) * 0.5) * SOLAR_WIND_PARALLAX)
 	material.set_shader_parameter("celestial_texture",game.space_background.celestial_texture())
 	material.set_shader_parameter("solar_activity",game.space_background.wind_strength)
 	var lenses := PackedVector4Array()
@@ -52,19 +59,16 @@ func update_effects(game: Node2D) -> void:
 	material.set_shader_parameter("edge_strength", white_edge_strength)
 	material.set_shader_parameter("edge_release", white_edge_release)
 	material.set_shader_parameter("visual_time", game.visual_time)
-	# Reserve one slot for the player before any transient ripples. A collected
-	# dome stays visible for its exact immunity lifetime; resistance has only a
-	# held-finger warp and vanishes immediately on release, never a false shield.
+	# Only collected equipment keeps a standing dome. Resistance taps use a
+	# separate pool so each press has its own outward front after finger release.
 	var full_shield: bool = game.combat.shield_time > 0.0
-	var resistance_touch: bool = game.combat.gravity_touch_active()
-	if game.ship.visible and game.death_time <= 0.0 and (full_shield or resistance_touch):
+	if game.ship.visible and game.death_time <= 0.0 and full_shield:
 		# Restore the earlier concentrated warp radius inside the new, larger
 		# protective dome. Hull coverage/physics still use the full shield radius.
 		var warp_radius: float = game.combat.shield_radius() / 1.2
 		lenses.append(Vector4(game.ship.position.x, game.ship.position.y, warp_radius+90.0, 13.5))
 		styles.append(Vector4(warp_radius, 1.0, 3.0, game.visual_time))
-	# The escaped-alien cannon creates a synthetic horizon during the death
-	# animation. Give that visible hole the same live lens as ordinary fields.
+	# Keep lens distortion on the fallback horizon during a gravity death.
 	if game.death_time > 0.0 and game.death_is_gravity and game.death_synthetic:
 		var radius: float = game.death_radius
 		lenses.append(Vector4(game.death_target.x, game.death_target.y, radius + 125.0, 1.4))
@@ -118,8 +122,8 @@ func update_effects(game: Node2D) -> void:
 			var radius: float = death_warp.radius
 			lenses.append(Vector4(at.x, at.y, radius + 100.0, death_warp.strength))
 			styles.append(Vector4(radius, 1.0, 4.0, game.visual_time))
-	# Resistance ripples are generated inside the live held-finger shield lens.
-	# Do not keep detached tap rings alive after the finger leaves the screen.
+	# Ordinary shockwaves retain the lens pool. Tap fronts have independent
+	# bounded uniforms and cannot displace active gravity wells or be starved.
 	for wave in game.gravity_fields.shockwaves:
 		if lenses.size() >= MAX_LENSES:
 			break
@@ -168,21 +172,21 @@ func update_effects(game: Node2D) -> void:
 			lenses.append(Vector4(boss.body_position.x, boss.body_position.y, 87.0, 0.28))
 			styles.append(Vector4(36.0, -1.0, 1.0, boss.animation_time))
 	for rock in game.asteroids:
-		if lenses.size() < MAX_LENSES:
+		if lenses.size() < MAX_LENSES and view_bounds.grow(rock.radius + 39.0).has_point(rock.position):
 			var strength := 0.65 if rock.motion_phase != "flight" else 0.3
 			lenses.append(Vector4(rock.position.x, rock.position.y, rock.radius + 39.0, strength))
 			styles.append(Vector4(rock.radius * 0.85, -1.0, 1.0, game.visual_time))
-		if rock.fold_life > 0.0 and strands.size() < MAX_STRANDS:
+		if rock.fold_life > 0.0 and strands.size() < MAX_STRANDS and fold_visible(view_bounds, rock.fold_origin, rock.position, 16.0 + rock.radius * 0.2):
 			var alpha: float = rock.fold_life / rock.RELEASE_FADE_SECONDS
 			strands.append(Vector4(rock.fold_origin.x, rock.fold_origin.y, rock.position.x, rock.position.y))
 			strand_styles.append(Vector4(16.0 + rock.radius * 0.2, alpha, game.visual_time, -1.0))
 	for enemy in game.enemies:
 		if not enemy.summoned or enemy.fold_life <= 0.0:
 			continue
-		if lenses.size() < MAX_LENSES:
+		if lenses.size() < MAX_LENSES and view_bounds.grow(58.0).has_point(enemy.position):
 			lenses.append(Vector4(enemy.position.x, enemy.position.y, 58.0, 0.5))
 			styles.append(Vector4(22.0, -1.0, 1.0, game.visual_time))
-		if strands.size() < MAX_STRANDS:
+		if strands.size() < MAX_STRANDS and fold_visible(view_bounds, enemy.fold_origin, enemy.position, 20.0):
 			strands.append(Vector4(enemy.fold_origin.x, enemy.fold_origin.y, enemy.position.x, enemy.position.y))
 			strand_styles.append(Vector4(20.0, enemy.fold_life / enemy.RELEASE_FADE_SECONDS, game.visual_time, -1.0))
 	lens_count = mini(lenses.size(), MAX_LENSES)
@@ -201,9 +205,20 @@ func update_effects(game: Node2D) -> void:
 	material.set_shader_parameter("strand_count", strand_count)
 	material.set_shader_parameter("strands", strands)
 	material.set_shader_parameter("strand_styles", strand_styles)
-	material.set_shader_parameter("refraction_strength", game.progress.distortion_strength)
+	var tap_ripples: PackedVector4Array = game.combat.tap_ripple_parameters()
+	tap_ripple_count = mini(tap_ripples.size(),MAX_TAP_RIPPLES) if game.ship.visible and game.death_time<=0.0 else 0
+	tap_ripples.resize(MAX_TAP_RIPPLES)
+	material.set_shader_parameter("tap_ripple_count",tap_ripple_count)
+	material.set_shader_parameter("tap_ripples",tap_ripples)
+	var reduced: bool = game.progress.reduced_effects
+	var strength: float = game.progress.distortion_strength
+	material.set_shader_parameter("refraction_strength", minf(strength, 0.32) if reduced else strength)
+	material.set_shader_parameter("effect_glow", 0.45 if reduced else 1.0)
 	# This pass presents the complete sky, so it remains visible without lenses.
 	visible = true
+
+func fold_visible(view_bounds: Rect2, from: Vector2, to: Vector2, width: float) -> bool:
+	return Rect2(from, to - from).abs().grow(width * 2.8).intersects(view_bounds)
 
 ## Amplify only active gravity throats; all shield, pulse and tether values stay
 ## independent. The shared eight-lens budget bounds fragment work on the phone.
@@ -215,7 +230,7 @@ func append_active_well(well: Node2D, lenses: PackedVector4Array, styles: Packed
 	# new circular lake waves extend across the complete background.
 	var reach := 0.0
 	for corner in [Vector2.ZERO, Vector2(size.x, 0), size, Vector2(0, size.y)]:
-		reach = maxf(reach, well.well_position.distance_to(corner))
+		reach = maxf(reach, well.well_position.distance_to(position + corner))
 	lenses.append(Vector4(well.well_position.x, well.well_position.y, reach / 0.83 + 112.0, 1.4))
 	styles.append(Vector4(well.game.gravity_fields.core_radius(well), 1.0 if well.kind == "white" else -1.0, 0.0, well.animation_time))
 	waves[lenses.size()-1] = well.game.gravity_fields.ripple_distance(well)

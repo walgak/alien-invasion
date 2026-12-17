@@ -23,7 +23,7 @@ func run() -> void:
 	game.start_run()
 	check(game.difficulty_percent() == 1 and is_equal_approx(game.difficulty_scale(), 0.02), "runs begin at one percent of the difficulty scale")
 	game.begin_boss("black")
-	check(game.boss.max_health == 35, "first boss scales down from the 50 percent reference")
+	check(game.boss.max_health == 175, "first boss scales down from the 50 percent reference")
 	game.boss.take_hit(10000)
 	check(game.difficulty_percent() == 2, "first victory advances to two percent")
 	game.start_run()
@@ -36,11 +36,11 @@ func run() -> void:
 	game.damage_target(target, "enemy", 1)
 	check(not game.enemies.has(target), "third single bullet destroys the small alien")
 	game.begin_boss("black")
-	check(game.boss.max_health == 35, "first boss has triple health")
+	check(game.boss.max_health == 175, "first boss has five times its previous health")
 	game.bosses_defeated = 50
 	check(game.difficulty_percent() == 51 and is_equal_approx(game.difficulty_scale(), 1.02), "one victory increases difficulty from 50 to 51 percent")
 	game.begin_boss("white")
-	check(game.boss.max_health > 20 and game.boss.max_health < 100, "next boss health follows the 51 percent scale with integer rounding")
+	check(game.boss.max_health > 100 and game.boss.max_health < 500, "next boss health follows the 51 percent scale with integer rounding")
 	game.bosses_defeated = 99
 	check(game.difficulty_percent() == 100 and game.difficulty_scale() == 2.0, "100 percent difficulty is twice the starting baseline")
 	game.start_run()
@@ -49,7 +49,7 @@ func run() -> void:
 	for i in range(100):
 		var alien = game.spawn_enemy(Vector2(270, 250), Vector2.DOWN * 100)
 		zigzags += int(alien.zigzag)
-		check(alien.shot_timer >= 0.85 and alien.shot_timer <= 1.7, "halved initial firing interval")
+		check(alien.shot_timer >= 1.1 * game.alien_shot_interval_scale() and alien.shot_timer <= 2.0 * game.alien_shot_interval_scale(), "initial firing interval follows the difficulty ramp")
 		game.remove_enemy(alien)
 	check(zigzags > 25 and zigzags < 65, "waves mix zigzag and straight aliens")
 	var alien = game.spawn_enemy(Vector2(270, 250), Vector2.DOWN * 100)
@@ -59,34 +59,16 @@ func run() -> void:
 	var right: float = alien.position.x
 	alien.advance(1.0)
 	check(right > 270 and alien.position.x < right, "zigzag reverses horizontal direction")
-	game.weapons.level = 2
+	game.start_run()
 	var drops := 0
 	for i in range(1000):
-		game.maybe_drop_pickup(Vector2(270, 300))
+		game.maybe_drop_pickup(Vector2(270,300))
 		for drop in game.pickups.duplicate():
-			if drop.kind in ["weapon", "laser"]:
-				drops += 1
+			check(drop.kind in ["weapon","life","shield","missiles"], "swarm rewards remain ordinary support pickups")
+			drops += 1
 			game.pickups.erase(drop)
 			drop.queue_free()
-	check(drops == 1, "at most one advanced drop per boss interval despite 1000 kills")
-	game.bosses_defeated += 1
-	for i in range(1000):
-		game.maybe_drop_pickup(Vector2(270, 300))
-	check(game.pickups.filter(func(drop): return drop.kind in ["weapon", "laser"]).size() <= 1, "next sector retains advanced drop cap")
-	var totals: Array[int] = []
-	for victories in [0, 49]:
-		game.start_run()
-		game.bosses_defeated = victories
-		game.rng.seed = 123
-		var total := 0
-		for i in range(5000):
-			game.maybe_drop_pickup(Vector2(270, 300))
-			total += game.pickups.size()
-			for drop in game.pickups.duplicate():
-				game.pickups.erase(drop)
-				drop.queue_free()
-		totals.append(total)
-	check(totals[0] < 15 and totals[1] > 100 and totals[1] > totals[0] * 10, "drop frequency grows from the one-percent start to the fifty-percent reference")
+	check(drops == 100, "every tenth alien awards one support pickup")
 	game.free()
 	await process_frame
 	quit(0 if failures == 0 else 1)

@@ -70,7 +70,7 @@ func run() -> void:
 	field=well(Vector2(360,500))
 	game.combat.shield_time=0
 	game.combat.press(3,Vector2(120,400))
-	check(game.combat.warp_pulses.size()==1,"gravity tap creates the same warp-ring pulse as the shield")
+	check(game.combat.warp_pulses.size()==1,"gravity tap creates one outward ripple")
 	fresh()
 	game.begin_boss("white")
 	game.boss.phase="active"
@@ -126,8 +126,10 @@ func run() -> void:
 		game.instant_loss(cause)
 		check(not game.ship.visible and game.death_visual.pieces.size()>10,"death creates hull plates: "+cause)
 		game._process(0.1)
-		check(game.death_visual.exploded == (game.death_visual.cause=="shot"),"only gunfire explodes immediately")
-		game._process(0.4)
+		check(not game.death_visual.exploded,"every death first buckles the connected hull")
+		game._process(0.1)
+		check(game.death_visual.exploded == (game.death_visual.cause=="shot"),"gunfire ignites after its short buckle, before slower impact and horizon deaths")
+		game._process(0.3)
 		check(game.death_visual.exploded,"ram, edge and black-hole deaths ignite after the metal deforms")
 		game._process(0.6)
 		check(not game.death_visual.warp_state().is_empty() and game.death_time>0.0,"fire is followed by expanding distortion before the menu")

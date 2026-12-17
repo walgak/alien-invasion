@@ -31,6 +31,7 @@ func field(kind: String, at: Vector2, seconds: float = 4.0) -> Node2D:
 	well.phase = "active"
 	well.well_position = at
 	well.well_duration = seconds
+	well.lifetime_initialized = true # Explicit remaining-time fixture, after field opening.
 	game.add_child(well)
 	game.lingering_wells.append(well)
 	return well
@@ -146,7 +147,7 @@ func run() -> void:
 		game.boss.visible = false
 		var effect: Node2D = game.gravity_fields.collapses.back()
 		effect.step(0.3)
-		check(not effect.opened and effect.hull.visible and game.lingering_wells.is_empty(), kind + " boss visibly transforms before a death field exists")
+		check(not effect.opened and not effect.hull.visible and effect.sheet.visible and game.lingering_wells.is_empty(), kind + " boss destruction sheet visibly transforms before a death field exists")
 		await capture(kind + "-boss-collapse")
 		effect.step(0.4)
 		check(effect.opened and not effect.hull.visible and game.lingering_wells.size() == 1 and game.lingering_wells[0].well_duration == 8.0, kind + " transformed hull opens one eight-second death field")

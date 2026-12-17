@@ -9,18 +9,28 @@ const Sound = preload("res://scripts/sound.gd")
 const Interface = preload("res://scripts/interface.gd")
 const Boss = preload("res://scripts/boss.gd")
 const Asteroid = preload("res://scripts/asteroid.gd")
+const Comet = preload("res://scripts/comet.gd")
+const CometBoss = preload("res://scripts/comet_boss.gd")
+const ColossusBoss = preload("res://scripts/colossus_boss.gd")
 const SpaceBackground = preload("res://scripts/space_background.gd")
 const SpaceFolds = preload("res://scripts/space_folds.gd")
 const WeaponSystem = preload("res://scripts/weapon_system.gd")
 const Pickup = preload("res://scripts/pickup.gd")
 const PlayerWell = preload("res://scripts/player_well.gd")
 const EnergyOptics = preload("res://scripts/energy_optics.gd")
+const ShieldDeflection = preload("res://scripts/shield_deflection.gd")
 const POINTS_PER_ENEMY := 100
 const MAX_LIVES := 3
 const MAX_ENEMIES := 14
-const BOSS_KINDS := ["black", "white", "asteroid"]
+const NORMAL_BOSS_KINDS := ["black", "white", "asteroid", "comet"]
+const BOSS_KINDS := ["black", "white", "asteroid", "comet", "colossus"]
+const COLOSSUS_INTERVAL := 5
+const OPENING_WAVE_COUNTS := [1, 3, 4]
+const OPENING_WAVE_GAPS := [3.4, 4.2, 2.6]
+const FIRST_PRESSURE_WAVE := 6
+const RESUME_READY_SECONDS := 0.55
 const ALIEN_HOLE_COLORS := [Color("a45cff"),Color("ff3f9a"),Color("ff4d35"),Color("ff9b32"),Color("50d895")]
-enum State { MENU, PLAYING, PAUSED, WON, LOST }
+enum State { MENU, PLAYING, PAUSED, WON, LOST, TRANSITION }
 
 var state := State.MENU
 var selected_mode := "endless"
@@ -31,6 +41,11 @@ var asteroids: Array[Node2D] = []
 var pickups: Array[Node2D] = []
 var weapons = WeaponSystem.new()
 var bosses_defeated := 0
+var colossi_defeated := 0
+var last_boss_reached := ""
+var practice_kind := ""
+var practice_defeated := false
+var last_colossus_milestone := 0
 var boss_timer := 40.0
 var boss_warning := 0.0
 var lingering_wells: Array[Node2D] = []
@@ -42,10 +57,17 @@ var laser_exposure: Dictionary = {}
 var pending_boss := ""
 var boss_deck: Array[String] = []
 var recovery_time := 0.0
+var boss_reinforcement_timer := 6.0
+var waves_spawned := 0
 var wave_timer := 0.5
 var asteroid_timer := 5.0
+var comet_timer := 14.0
+var next_pressure_wave := FIRST_PRESSURE_WAVE
+var paired_hazard: Dictionary = {}
+var crossing_pressure_next := true
 var save_timer := 10.0
 var kills_since_drop := 0
+var opening_weapon_delivered := false
 var advanced_drop_sector := -1
 var pickup_notice := ""
 var pickup_notice_time := 0.0
@@ -58,11 +80,16 @@ var enemy_shot_timer := 2.0
 var damage_flash := 0.0
 var best_at_start := 0
 var arena := Vector2(540, 960)
+var view_size := Vector2(540, 960)
+var camera_left := 0.0
+var wing_fraction := 0.25
+var boss_sector_left := -1.0
 var top_inset := 36.0
 var bottom_inset := 28.0
 var pointer_id := -1
-var previous_pointer_x := 0.0
+var previous_pointer := Vector2.ZERO
 var enemies: Array[Node2D] = []
+var alien_design_cursor := 0
 var projectiles: Array[Node2D] = []
 var particles: Array[Dictionary] = []
 var rng := RandomNumberGenerator.new()
@@ -72,11 +99,13 @@ var sound = Sound.new()
 var interface = Interface.new()
 var space_background = SpaceBackground.new()
 var space_folds = SpaceFolds.new()
+var flight_fog = preload("res://scripts/flight_fog.gd").new()
 var combat = preload("res://scripts/combat_controls.gd").new()
 var gravity_fields = preload("res://scripts/gravity_interactions.gd").new()
 var sector_light := Vector3(-0.4, -0.3, 0.8)
 var death_time := 0.0
 var death_origin := Vector2.ZERO
+var death_contact := Vector2.INF
 var death_target := Vector2.ZERO
 var death_is_gravity := false
 var death_radius := 31.0
@@ -84,6 +113,7 @@ var death_synthetic := false
 var death_hole_color := Color("a45cff")
 var death_visual = preload("res://scripts/death_visual.gd").new()
 var impact_visual = preload("res://scripts/impact_visual.gd").new()
+var combat_presentation = preload("res://scripts/combat_presentation.gd").new()
 var target_light := sector_light
 var guard_break_time := 0.0
 var shake_time := 0.0
@@ -92,15 +122,46 @@ var recoil_velocity := Vector2.ZERO
 var recoil_time := 0.0
 var pending_recoil := Vector2.ZERO
 var electron_beam = preload("res://scripts/electron_beam.gd").new()
+var comets = preload("res://scripts/comet_system.gd").new()
+var formations = preload("res://scripts/alien_formations.gd").new()
+var gravity_sparks = preload("res://scripts/gravity_sparks.gd").new()
+var black_hole_traffic = preload("res://scripts/black_hole_traffic.gd").new()
+var tutorial = preload("res://scripts/tutorial.gd").new()
+var missions = preload("res://scripts/mission_director.gd").new()
+var flight_hints = preload("res://scripts/flight_hints.gd").new()
+var run_events: Dictionary = {}
+var laser_segment_reflections: Array[bool] = []
+const Difficulty = preload("res://scripts/difficulty_rules.gd")
+var run_difficulty := "normal"
+var loss_quip := ""
+var suggest_difficulty := false
+var loss_sequence := 0
+var failure_recorded := false
+var difficulty_ack_mode := ""
+func challenge_scale(axis: String) -> float:
+	return float(Difficulty.profile("normal" if tutorial.active else run_difficulty)[axis])
+var launch_age := 0.0
+var launch_from := Vector2.ZERO
+var launch_scale := Vector2.ONE
+var launch_mission := -1
+var launch_tutorial := false
+var launch_essentials := false
+var launch_angle := 0.0
+var resume_ready_time := 0.0
 var shield_visual = preload("res://scripts/shield_visual.gd").new()
 
 ## Godot calls this once after the node joins the scene; initialize child nodes and cached resources here.
 func _ready() -> void:
 	rng.randomize()
+	var wing_override := OS.get_environment("ALIEN_FLIGHT_WINGS")
+	if wing_override in ["0", "0.25", "0.5"]:
+		wing_fraction = wing_override.to_float()
 	space_background.z_index = -30
 	add_child(space_background)
 	add_child(space_folds)
 	add_child(ship)
+	add_child(flight_fog)
+	flight_fog.configure(self)
 	combat.game = self
 	add_child(combat)
 	gravity_fields.game = self
@@ -108,15 +169,31 @@ func _ready() -> void:
 	death_visual.game = self
 	add_child(death_visual)
 	add_child(impact_visual)
+	combat_presentation.reduced_effects = progress.reduced_effects
+	add_child(combat_presentation)
 	electron_beam.game = self
 	add_child(electron_beam)
+	comets.game = self
+	add_child(comets)
 	shield_visual.game = self
 	add_child(shield_visual)
+	sound.effects_enabled = progress.sound_enabled
+	sound.music_enabled = progress.music_enabled
 	add_child(sound)
-	sound.enabled = progress.sound_enabled
+	flight_hints.game = self
 	interface.game = self
 	interface.z_index = 50
-	add_child(interface)
+	var hud := CanvasLayer.new()
+	hud.layer = 10
+	add_child(hud)
+	hud.add_child(interface)
+	formations.game = self
+	gravity_sparks.game = self
+	black_hole_traffic.game = self
+	add_child(gravity_sparks)
+	tutorial.game = self
+	add_child(tutorial)
+	missions.game = self
 	get_viewport().size_changed.connect(update_layout)
 	update_layout()
 	show_title()
@@ -124,7 +201,11 @@ func _ready() -> void:
 ## Recompute safe-area insets and scale existing positions on resize, including mobile display cutouts.
 func update_layout() -> void:
 	var old_arena := arena
-	arena = get_viewport_rect().size
+	view_size = get_viewport_rect().size
+	arena = Vector2(view_size.x * (1.0 + 2.0 * wing_fraction), view_size.y)
+	camera_left *= arena.x / old_arena.x
+	if boss_sector_left >= 0.0:
+		boss_sector_left *= arena.x / old_arena.x
 	top_inset = 36.0
 	bottom_inset = 28.0
 	if OS.has_feature("android") or OS.has_feature("ios"):
@@ -138,26 +219,86 @@ func update_layout() -> void:
 	else:
 		var resize_scale := arena / old_arena
 		ship.position *= resize_scale
-		ship.target_x = ship.position.x
+		ship.target_position = ship.position
 		if is_instance_valid(boss):
 			boss.well_position *= resize_scale
-	interface.size = arena
+	interface.size = view_size
+	update_flight_camera(0.0, true)
 	interface.refresh()
 	refresh_space()
 	queue_redraw()
 
+func visible_playfield() -> Rect2:
+	return Rect2(Vector2(camera_left, 0.0), view_size)
+
+func training_playfield() -> Rect2:
+	return Rect2(Vector2((arena.x - view_size.x) * 0.5, 0.0), view_size)
+
+func physical_playfield() -> Rect2:
+	return training_playfield() if tutorial.active else Rect2(Vector2.ZERO, arena)
+
+func boss_playfield() -> Rect2:
+	if boss_sector_left < 0.0:
+		return visible_playfield()
+	return Rect2(Vector2(boss_sector_left, 0.0), view_size)
+
+func screen_to_world(at: Vector2) -> Vector2:
+	return at + Vector2(camera_left, 0.0)
+
+func world_to_screen(at: Vector2) -> Vector2:
+	return at - Vector2(camera_left, 0.0)
+
+func flight_bounds() -> Rect2:
+	var sector := boss_playfield() if boss_sector_left >= 0.0 and not tutorial.active else physical_playfield()
+	var bottom := cruise_position().y
+	var top := minf(view_size.y * 0.55, bottom)
+	return Rect2(sector.position.x + 35.0, top, sector.size.x - 70.0, bottom - top)
+
+func update_flight_camera(delta: float, snap: bool = false) -> void:
+	var limit := arena.x - view_size.x
+	var next_left := limit * 0.5
+	if state != State.MENU and not tutorial.active and not (state == State.TRANSITION and launch_tutorial):
+		if boss_sector_left >= 0.0:
+			next_left = boss_sector_left
+		else:
+			var lead := view_size.x * 0.13
+			next_left = clampf(camera_left, ship.position.x - view_size.x * 0.5 - lead,
+				ship.position.x - view_size.x * 0.5 + lead)
+	next_left = lerpf(camera_left, clampf(next_left, 0.0, limit), 1.0 if snap else 1.0 - exp(-delta * 9.0))
+	# Keep the ship's core in frame even when a gravity field flings it.
+	if state != State.MENU and not tutorial.active:
+		var hull_margin := minf(35.0, view_size.x * 0.25)
+		next_left = clampf(next_left, ship.position.x - view_size.x + hull_margin, ship.position.x - hull_margin)
+	camera_left = clampf(next_left, 0.0, limit)
+	var transform := Transform2D(0.0, Vector2(-camera_left, 0.0))
+	if not get_viewport().canvas_transform.is_equal_approx(transform):
+		get_viewport().canvas_transform = transform
+
 ## Leave gameplay, clear owned actors, and restore the title-screen ship pose.
 func show_title() -> void:
+	tutorial.active = false
+	tutorial.hide()
+	missions.active = false
+	if is_instance_valid(interface.frontend): interface.frontend.page = "home"
 	clear_actors()
 	state = State.MENU
 	sound.silence()
 	pointer_id = -1
 	ship.reset_ship(Vector2(arena.x * 0.5, arena.y * 0.475))
+	ship.modulate.a = 1.0
+	shield_visual.modulate.a = 1.0
 	ship.scale = Vector2.ONE * 1.65
+	update_flight_camera(0.0, true)
 	interface.refresh()
 
 ## Reset run-local score, lives, weapons, timers and actors. An optional boss kind is a developer/test shortcut.
 func start_run(mode: String = "") -> void:
+	run_difficulty = progress.difficulty_for("endless")
+	suggest_difficulty = false
+	failure_recorded = false
+	loss_quip = ""
+	comet_timer = 14.0
+	run_events.clear()
 	choose_sector_light()
 	clear_actors()
 	encounter = "endless"
@@ -167,12 +308,21 @@ func start_run(mode: String = "") -> void:
 	lives = 3
 	elapsed = 0.0
 	bosses_defeated = 0
+	colossi_defeated = 0
+	last_boss_reached = ""
+	practice_kind = ""
+	practice_defeated = false
+	last_colossus_milestone = 0
 	weapons.level = 0
 	boss_timer = rng.randf_range(38.0, 48.0)
+	waves_spawned = 0
+	next_pressure_wave = FIRST_PRESSURE_WAVE
+	crossing_pressure_next = true
 	wave_timer = 0.4
-	asteroid_timer = rng.randf_range(4.0, 7.0)
+	asteroid_timer = rng.randf_range(6.0, 8.0)/challenge_scale("rocks")
 	save_timer = 10.0
 	kills_since_drop = 0
+	opening_weapon_delivered = false
 	advanced_drop_sector = -1
 	pickup_notice = ""
 	pickup_notice_time = 0.0
@@ -181,9 +331,11 @@ func start_run(mode: String = "") -> void:
 	enemy_shot_timer = 2.4
 	damage_flash = 0.0
 	pointer_id = -1
-	best_at_start = progress.best_for(encounter)
+	best_at_start = progress.best_for(flight_record_key())
 	state = State.PLAYING
 	ship.reset_ship(cruise_position())
+	camera_left = training_playfield().position.x
+	update_flight_camera(0.0, true)
 	ship.set_hull_health(lives)
 	sound.set_boss_music(false)
 	sound.set_paused(false)
@@ -193,6 +345,73 @@ func start_run(mode: String = "") -> void:
 	interface.refresh()
 	refresh_space()
 
+## The same game and ship transition into flight; only run-owned actors reset.
+func begin_launch(_mission_id: int = -1, training: bool = false, _confirmed: bool = false, essentials: bool = false) -> void:
+	prepare_launch(training, essentials, "")
+
+func begin_boss_practice(kind: String) -> void:
+	if kind not in BOSS_KINDS or not progress.boss_unlocked(kind):
+		return
+	if state in [State.PLAYING, State.TRANSITION] or (state == State.LOST and interface.frontend.presentation_busy()):
+		return
+	prepare_launch(false, false, kind)
+
+func prepare_launch(training: bool, essentials: bool, practice: String) -> void:
+	if state == State.TRANSITION: return
+	if not training and practice.is_empty():
+		difficulty_ack_mode = ""
+		progress.last_difficulties["endless"] = progress.difficulty_for("endless")
+		progress.save()
+	launch_from = ship.position
+	launch_scale = ship.scale
+	launch_angle = ship.rotation
+	var pose_time: float = ship.animation_time
+	tutorial.active = false
+	tutorial.hide()
+	missions.active = false
+	start_run()
+	if not training and practice.is_empty():
+		space_background.begin_flight(visual_time)
+	if not practice.is_empty():
+		encounter = "practice"
+		practice_kind = practice
+		best_at_start = 0
+		weapons.level = 2
+		ship.weapon_level = weapons.level
+		pending_boss = practice
+		boss_warning = 1.5
+		boss_sector_left = camera_left
+	ship.position = launch_from
+	ship.scale = launch_scale
+	ship.rotation = launch_angle
+	ship.animation_time = pose_time
+	launch_age = 0.0
+	launch_mission = -1
+	launch_tutorial = training
+	launch_essentials = essentials
+	state = State.TRANSITION
+	interface.frontend.page = "home"
+	interface.refresh()
+
+func on_splash_finished() -> void:
+	if state == State.MENU and not progress.difficulty_chosen and OS.get_environment("ALIEN_SAVE_PATH").is_empty():
+		interface.frontend.open_page("difficulty_first")
+		return
+	if state == State.MENU and not progress.onboarding_seen and OS.get_environment("ALIEN_SAVE_PATH").is_empty():
+		begin_launch(-1, true, false, true)
+
+func record_action(action: String, amount: int = 1) -> void:
+	run_events[action] = int(run_events.get(action,0))+amount
+	if encounter == "endless" and not tutorial.active and not missions.active and action in Progress.PILOT_FEAT_KEYS:
+		progress.record_pilot_feat(action, amount)
+
+func flight_record_key(difficulty: String = "") -> String:
+	var width_key := "endless_quarter_wings"
+	match wing_fraction:
+		0.0: width_key = "endless_two_axis"
+		0.5: width_key = "endless_half_wings"
+	return progress.flight_record_key(width_key, run_difficulty if difficulty.is_empty() else difficulty)
+
 ## Return the normal lower-center ship position in logical viewport pixels.
 func cruise_position() -> Vector2:
 	return Vector2(arena.x * 0.5, arena.y - bottom_inset - 152.0)
@@ -200,34 +419,44 @@ func cruise_position() -> Vector2:
 ## Immediately reset the ship only for emergency recovery; victory return uses bounded movement in the physics loop.
 func restore_cruise_position() -> void:
 	ship.position = cruise_position()
-	ship.target_x = ship.position.x
+	ship.target_position = ship.position
 	ship.rotation = 0.0
 	ship.lean = 0.0
 	pointer_id = -1
 
-## Every gravity exit converges on one recovery path. Never restore a stale
-## upper-screen position captured by a second overlapping field, or change X.
+## A gravity exit keeps the current position and settles into the flight band.
 func request_cruise_return(departing_force: Vector2 = Vector2.ZERO) -> void:
-	# A bounded recoil expresses the thrust that outlives the field. X then stays
-	# wherever this kick leaves it; the subsequent recovery adjusts only Y.
+	# Keep the release kick without restoring an aim point from before the field.
 	if departing_force.length_squared() > 0.01:
 		pending_recoil = -departing_force.normalized() * 170.0
+	if not combat.firing():
+		ship.target_position = ship.position
 	returning_to_cruise = true
 	combat.returns.erase(ship.get_instance_id())
 
 ## Free every run-owned actor, including persistent laser and detached attacks, when restarting or returning to title.
 func clear_actors() -> void:
+	alien_design_cursor = 0
+	black_hole_traffic.clear()
+	flight_hints.reset()
+	flight_fog.clear()
+	formations.clear()
+	gravity_sparks.clear()
 	electron_beam.clear()
+	comets.clear()
 	shield_visual.clear()
 	gravity_fields.clear_collapses()
 	recoil_velocity = Vector2.ZERO
 	pending_recoil = Vector2.ZERO
 	recoil_time = 0.0
 	impact_visual.clear()
+	combat_presentation.clear()
 	combat.reset()
 	gravity_fields.shockwaves.clear()
 	gravity_fields.exits.clear()
 	death_time = 0.0
+	death_contact = Vector2.INF
+	resume_ready_time = 0.0
 	guard_break_time = 0.0
 	shake_time = 0.0
 	shake_strength = 0.0
@@ -252,12 +481,19 @@ func clear_actors() -> void:
 	pickups.clear()
 	particles.clear()
 	boss_warning = 0.0
+	boss_sector_left = -1.0
 	pending_boss = ""
+	paired_hazard.clear()
 	recovery_time = 0.0
 
 ## Run fixed-step gameplay in dependency order: director, ship, bosses, hazards, projectiles, laser, then pickups.
 func _physics_process(delta: float) -> void:
-	if state != State.PLAYING:
+	if resume_ready_time > 0.0:
+		return
+	if tutorial.active and tutorial.resolving and state == State.PLAYING:
+		tutorial.resolve_step(delta)
+		return
+	if state != State.PLAYING or (tutorial.active and tutorial.waiting):
 		return
 	if guard_break_time > 0.0:
 		guard_break_time = maxf(0.0, guard_break_time - delta)
@@ -274,13 +510,20 @@ func _physics_process(delta: float) -> void:
 	if save_timer <= 0.0:
 		progress.save()
 		save_timer = 10.0
+	update_boss_reinforcements(delta)
 	update_director(delta)
+	if state != State.PLAYING: return
 	damage_flash = maxf(0.0, damage_flash - delta * 2.5)
-	var direction := Input.get_axis("ui_left", "ui_right")
+	var direction := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
 	if Input.is_physical_key_pressed(KEY_A):
-		direction -= 1.0
+		direction.x -= 1.0
 	if Input.is_physical_key_pressed(KEY_D):
-		direction += 1.0
+		direction.x += 1.0
+	if Input.is_physical_key_pressed(KEY_W):
+		direction.y -= 1.0
+	if Input.is_physical_key_pressed(KEY_S):
+		direction.y += 1.0
+	var bounds := flight_bounds()
 	ship.weapon_level = weapons.level
 	if gravity_is_active():
 		recoil_time = 0.0
@@ -293,30 +536,42 @@ func _physics_process(delta: float) -> void:
 			pending_recoil = Vector2.ZERO
 			recoil_time = 0.24
 		if recoil_time > 0.0:
-			recoil_time = maxf(0.0, recoil_time - delta)
-			ship.position = (ship.position + recoil_velocity * delta).clamp(Vector2(35, playfield_top()+35), arena-Vector2(35,bottom_inset+50))
-			ship.target_x = ship.position.x
-			recoil_velocity *= exp(-delta*7.0)
+			var recoil_step := minf(recoil_time, delta)
+			recoil_time -= recoil_step
+			var before: Vector2 = ship.position
+			var recoil_bounds := bounds.expand(before)
+			var destination := (before + recoil_velocity * recoil_step).clamp(recoil_bounds.position, recoil_bounds.end)
+			ship.advance_flight(delta, destination, Ship.SPEED)
+			ship.target_position = (ship.target_position + ship.position - before).clamp(bounds.position, bounds.end)
+			recoil_velocity *= exp(-recoil_step * 7.0)
 		else:
-			ship.position.y = move_toward(ship.position.y, cruise_position().y, 260.0 * delta)
-		ship.move_ship(delta, clampf(direction, -1, 1), arena.x)
-		ship.invulnerable = maxf(ship.invulnerable, 0.2)
-		ship.animate(delta)
-		if recoil_time <= 0.0 and absf(ship.position.y - cruise_position().y) < 0.1:
-			returning_to_cruise = false
+			var destination: Vector2 = ship.position.clamp(bounds.position, bounds.end)
+			if ship.position == destination:
+				returning_to_cruise = false
+				ship.move_flight(delta, direction, bounds)
+			else:
+				ship.advance_flight(delta, destination, 260.0)
+				returning_to_cruise = ship.position != destination
+		if returning_to_cruise:
+			ship.invulnerable = maxf(ship.invulnerable, 0.2)
+	elif returning_to_cruise and not combat.firing() and direction.is_zero_approx():
+		# Wait out other fields when shielded and idle. Live steering still works.
+		ship.advance_flight(delta, ship.position, Ship.SPEED)
 	else:
-		ship.move_ship(delta, clampf(direction, -1, 1), arena.x)
+		ship.move_flight(delta, direction, bounds)
 	shot_timer -= delta
 	if weapons.level != 3 and shot_timer <= 0.0 and combat.firing():
 		shot_timer = fire_player_shot()
 	if is_instance_valid(boss):
-		boss.step(delta)
+		if not electron_beam.stunned(boss): boss.step(delta)
 		if state != State.PLAYING:
 			return
 	for well in lingering_wells.duplicate():
 		well.step(delta)
 		if state != State.PLAYING:
 			return
+	formations.step(delta)
+	gravity_sparks.step(delta)
 	update_enemies(delta)
 	if state != State.PLAYING:
 		return
@@ -324,11 +579,15 @@ func _physics_process(delta: float) -> void:
 	if state != State.PLAYING:
 		return
 	update_projectiles(delta)
+	if state != State.PLAYING or (tutorial.active and tutorial.resolving): return
 	update_laser(delta)
+	comets.resolve()
 	combat.update_attitudes(delta)
 	sound.update_gravity(gravity_fields.active_wells(), ship.position, delta)
 	if state == State.PLAYING:
 		update_pickups(delta)
+	if tutorial.active: tutorial.step(delta)
+	flight_hints.step(delta)
 	interface.queue_redraw()
 
 ## Start at 1 and add one percentage point for every defeated boss.
@@ -339,46 +598,138 @@ func difficulty_percent() -> int:
 func difficulty_scale() -> float:
 	return float(difficulty_percent()) / 50.0
 
+## A gentle but real ramp from the first percentage points; no silent 50s wait.
+func alien_shooter_chance() -> float:
+	return clampf(0.10 + float(difficulty_percent()-1) * 0.055, 0.10, 1.0)
+
+func alien_shot_interval_scale() -> float:
+	return 1.0 / ((1.0 + float(difficulty_percent()-1) * 0.035)*challenge_scale("shots"))
+
 ## Legacy pacing helper retained for compatibility; current movement and spawn timing do not use it.
 func difficulty_pace() -> float:
 	return maxf(0.65, difficulty_scale())
 
 ## Schedule regular waves, boss warnings and recoveries; do not start a new encounter while residual attacks remain.
 func update_director(delta: float) -> void:
+	if tutorial.active: return
+	black_hole_traffic.step(delta)
+	if missions.active:
+		missions.step(delta)
+		return
 	if not lingering_wells.is_empty() or not gravity_fields.collapses.is_empty() or returning_to_cruise:
 		return
 	if is_instance_valid(boss):
 		return
+	if boss_warning <= 0.0:
+		boss_sector_left = -1.0
 	if recovery_time > 0.0:
 		recovery_time = maxf(0.0, recovery_time - delta)
 		return
 	if boss_warning > 0.0:
 		boss_warning = maxf(0.0, boss_warning - delta)
 		if boss_warning == 0.0:
-			begin_boss(pending_boss)
+			begin_boss(pending_boss, encounter == "endless")
+		return
+	if encounter == "practice":
+		if practice_defeated and not presentation_effects_busy():
+			finish_boss_practice()
 		return
 	boss_timer -= delta
 	if boss_timer <= 0.0:
+		paired_hazard.clear()
 		pending_boss = next_boss_kind()
+		boss_sector_left = camera_left
 		boss_warning = 3.0
 		sound.set_boss_music(true)
+		sound.play_effect("boss_warning")
 		interface.refresh()
 		return
 	wave_timer -= delta
 	if wave_timer <= 0.0:
-		spawn_enemy_group()
-		wave_timer = rng.randf_range(1.5, 2.7)
+		var opening := opening_wave_index()
+		var plan := plan_pressure_wave() if opening < 0 else {}
+		spawn_enemy_group(plan)
+		var gap: float = OPENING_WAVE_GAPS[opening] if opening >= 0 else rng.randf_range(1.5, 2.7)
+		wave_timer = gap/challenge_scale("aliens")
 	asteroid_timer -= delta
 	if asteroid_timer <= 0.0:
 		var radius: float = [20.0, 31.0, 43.0][rng.randi_range(0, 2)]
-		spawn_asteroid(Vector2(rng.randf_range(45.0, arena.x - 45.0), -radius - 10.0),
-			Vector2(rng.randf_range(-25.0, 25.0), rng.randf_range(145.0, 205.0)), radius)
-		asteroid_timer = rng.randf_range(4.0, 7.0)
+		var sector := visible_playfield()
+		var start := Vector2(rng.randf_range(sector.position.x + 45.0, sector.end.x - 45.0), -radius - 10.0)
+		var velocity := Vector2(rng.randf_range(-25.0, 25.0), rng.randf_range(145.0, 205.0))
+		var paired := take_paired_trajectory("ore")
+		if not paired.is_empty():
+			radius = minf(radius, 31.0)
+			start = Vector2(paired.x, -radius - 10.0)
+			velocity = paired.velocity
+		spawn_asteroid(start, velocity, radius)
+		asteroid_timer = rng.randf_range(4.0, 7.0)/challenge_scale("rocks")
+	# The opening sector teaches ore before volatile ice joins endless flight.
+	if bosses_defeated > 0:
+		comet_timer -= delta
+		if comet_timer <= 0.0:
+			comet_timer = rng.randf_range(12.0,18.0)/challenge_scale("rocks")
+			var sector := visible_playfield()
+			var start := Vector2(rng.randf_range(sector.position.x + 65.0, sector.end.x - 65.0), -75.0)
+			var velocity := Vector2(rng.randf_range(-15.0, 15.0), rng.randf_range(120.0, 165.0))
+			var radius := 31.0 if rng.randf() < 0.7 else 43.0
+			var paired := take_paired_trajectory("comet")
+			if not paired.is_empty():
+				start.x = paired.x
+				velocity = paired.velocity
+				radius = 31.0
+			spawn_comet(start, velocity, radius)
 
-## Draw from a shuffled three-boss deck so each type appears once before the deck refills.
+## Occasionally compose two already-scheduled arrivals on the higher profiles.
+## The asteroid and comet clocks still control admission and total traffic.
+func plan_pressure_wave() -> Dictionary:
+	if run_difficulty not in ["hard", "extreme"] or waves_spawned < next_pressure_wave or not paired_hazard.is_empty():
+		return {}
+	if boss_timer < 8.0 or enemies.size() > MAX_ENEMIES - 4:
+		return {}
+	var ore_soon := asteroid_timer >= 0.45 and asteroid_timer <= 2.1
+	var comet_soon := bosses_defeated > 0 and comet_timer >= 0.45 and comet_timer <= 2.1
+	var hazard := ""
+	if comet_soon and asteroid_timer > 2.8:
+		hazard = "comet"
+	elif ore_soon and (bosses_defeated == 0 or comet_timer > 2.8):
+		hazard = "ore"
+	if hazard.is_empty():
+		return {}
+	var crossing := hazard == "ore" and crossing_pressure_next
+	if hazard == "ore":
+		crossing_pressure_next = not crossing_pressure_next
+	next_pressure_wave = waves_spawned + (4 if run_difficulty == "extreme" else 6)
+	paired_hazard = {
+		"kind": hazard, "crossing": crossing, "side": -1.0 if rng.randf() < 0.5 else 1.0,
+		"view": visible_playfield(),
+	}
+	return paired_hazard
+
+func take_paired_trajectory(kind: String) -> Dictionary:
+	if paired_hazard.get("kind", "") != kind:
+		return {}
+	var plan := paired_hazard
+	paired_hazard = {}
+	var view: Rect2 = plan.view
+	if absf(camera_left - view.position.x) > view.size.x * 0.18:
+		return {}
+	var side: float = plan.side
+	var offset := 0.27
+	var velocity := Vector2(side * 8.0, 172.0)
+	if plan.crossing:
+		velocity = Vector2(-side * 49.0, 191.0)
+	elif kind == "comet":
+		offset = 0.21
+		velocity = Vector2(-side * 9.0, 143.0)
+	return {"x": view.get_center().x + side * view.size.x * offset, "velocity": velocity}
+
+## The original trio introduces bosses before the Comet Forge joins later decks.
 func next_boss_kind() -> String:
+	if colossus_due(): return "colossus"
 	if boss_deck.is_empty():
-		boss_deck.assign(BOSS_KINDS)
+		boss_deck.assign(NORMAL_BOSS_KINDS)
+		if bosses_defeated < 3: boss_deck.erase("comet")
 		for i in range(boss_deck.size() - 1, 0, -1):
 			var j := rng.randi_range(0, i)
 			var swap := boss_deck[i]
@@ -386,28 +737,73 @@ func next_boss_kind() -> String:
 			boss_deck[j] = swap
 	return boss_deck.pop_back()
 
-## Spawn a bounded random group; pickup cadence counts defeats across all groups.
-func spawn_enemy_group() -> void:
-	var count := mini(rng.randi_range(1, 5), MAX_ENEMIES - enemies.size())
+func colossus_due() -> bool:
+	return bosses_defeated >= last_colossus_milestone+COLOSSUS_INTERVAL
+
+func opening_wave_index() -> int:
+	return waves_spawned if bosses_defeated == 0 and waves_spawned < OPENING_WAVE_COUNTS.size() else -1
+
+## Open with an interception, a shooting trio and a larger flock. Later
+## formations keep their normal randomized timing and movement.
+func spawn_enemy_group(plan: Dictionary = {}) -> void:
+	var opening := opening_wave_index()
+	var roster: int = OPENING_WAVE_COUNTS[opening] if opening >= 0 else rng.randi_range(1, 5)
+	if not plan.is_empty():
+		roster = 4 if plan.crossing else 3
+	var count := mini(roster, MAX_ENEMIES - enemies.size())
 	if count <= 0:
 		return
-	var group_center := rng.randf_range(90.0, arena.x - 90.0)
-	var reward := {"dropped": false, "color": ALIEN_HOLE_COLORS[rng.randi_range(0, ALIEN_HOLE_COLORS.size()-1)]}
+	waves_spawned += 1
+	var sector := visible_playfield()
+	var group_center := sector.get_center().x if opening >= 0 else rng.randf_range(sector.position.x + 90.0, sector.end.x - 90.0)
+	if not plan.is_empty() and not plan.crossing:
+		var side: float = plan.side if plan.kind == "comet" else -plan.side
+		group_center = sector.get_center().x + side * sector.size.x * 0.23
+	var reward := {"remaining": count, "all_intercepted": true, "eligible": count >= 3,
+		"color": ALIEN_HOLE_COLORS[rng.randi_range(0, ALIEN_HOLE_COLORS.size()-1)]}
+	var flies_in_line := false
+	if count >= 3:
+		flies_in_line = opening == 2 or (opening < 0 and (rng.randf() < 0.55 if plan.is_empty() else bool(plan.crossing)))
+	var members: Array = []
 	for i in range(count):
-		var x := clampf(group_center + (i - (count - 1) * 0.5) * 66.0 + rng.randf_range(-16.0, 16.0), 38.0, arena.x - 38.0)
-		var alien = spawn_enemy(Vector2(x, -45.0 - i * 42.0), Vector2(rng.randf_range(-14.0, 14.0), rng.randf_range(95.0, 145.0)))
+		var jitter := 0.0 if opening >= 0 else rng.randf_range(-16.0, 16.0)
+		var x := clampf(group_center + (i - (count - 1) * 0.5) * 66.0 + jitter,
+			sector.position.x + 38.0, sector.end.x - 38.0)
+		var at := Vector2(x, -45.0 - i * 42.0)
+		var velocity := Vector2(rng.randf_range(-14.0, 14.0), rng.randf_range(95.0, 145.0))
+		if opening == 0:
+			at.y = -30.0
+			velocity = Vector2(0.0, 114.0)
+		var hull := Enemy.FORMATION_LEAD_VARIANT if flies_in_line and i == 0 else -1
+		var alien := spawn_enemy(at, velocity, false, Vector2.INF, hull)
+		alien.can_shoot = waves_spawned > 1 and (i == 0 or rng.randf() < alien_shooter_chance())
+		alien.shot_timer = rng.randf_range(1.1, 2.0) * alien_shot_interval_scale()
 		alien.drop_group = reward
 		alien.set_palette(reward.color)
+		if opening == 0:
+			alien.zigzag = false
+			alien.sway_enabled = false
+			alien.set_meta("opening_carrier", true)
+		members.append(alien)
+	if flies_in_line:
+		var entry_side := 0.0 if plan.is_empty() else -float(plan.side)
+		formations.create(members, sector, entry_side)
 
 ## Create and register an alien, applying durability progression, firing cadence and optional summoned motion.
-func spawn_enemy(at: Vector2, velocity: Vector2, summoned: bool = false, fold_origin: Vector2 = Vector2.INF) -> Node2D:
+func spawn_enemy(at: Vector2, velocity: Vector2, summoned: bool = false, fold_origin: Vector2 = Vector2.INF, hull: int = -1) -> Node2D:
 	var enemy = Enemy.new()
+	if hull >= 0:
+		enemy.visual_variant = hull
+	else:
+		enemy.visual_variant = alien_design_cursor % Enemy.Artwork.VARIANT_COUNT
+		alien_design_cursor += 1
 	enemy.position = at
 	enemy.previous_position = at
 	enemy.velocity = velocity
 	enemy.health = 3
 	enemy.phase = rng.randf_range(0.0, TAU)
-	enemy.shot_timer = rng.randf_range(0.85, 1.7) / difficulty_scale()
+	enemy.can_shoot = summoned or waves_spawned > 1
+	enemy.shot_timer = rng.randf_range(1.1, 2.0) * alien_shot_interval_scale()
 	enemy.zigzag = not summoned and rng.randf() < 0.45
 	enemy.summoned = summoned
 	enemy.tint = Color("73eac4") if summoned else [Color("ffb86a"), Color("f1958d"), Color("baacf5")][rng.randi_range(0, 2)]
@@ -419,20 +815,40 @@ func spawn_enemy(at: Vector2, velocity: Vector2, summoned: bool = false, fold_or
 	return enemy
 
 ## Create the boss and recruit surviving aliens as orbiting guards without clearing the playfield.
-func begin_boss(kind: String) -> void:
+func begin_boss(kind: String, track_encounter: bool = false) -> void:
+	paired_hazard.clear()
+	if boss_sector_left < 0.0:
+		boss_sector_left = camera_left
+	boss_reinforcement_timer = 6.0
 	boss_warning = 0.0
 	pending_boss = ""
-	boss = Boss.new()
+	boss = ColossusBoss.new() if kind=="colossus" else (CometBoss.new() if kind == "comet" else Boss.new())
 	boss.game = self
 	boss.kind = kind if kind in BOSS_KINDS else "black"
+	last_boss_reached = boss.kind
+	if track_encounter:
+		boss.set_meta("endless_encounter", true)
+		progress.record_boss_encounter(boss.kind)
 	boss.hole_color = ALIEN_HOLE_COLORS[rng.randi_range(0,ALIEN_HOLE_COLORS.size()-1)]
-	# 35, 40, 44...: shrinking gains, asymptote at 100.
-	boss.max_health = minf(99.0, floorf(100.0 - 780.0 / (12.0 + bosses_defeated)))
+	# Fivefold durability at every difficulty, including the 495 HP cap.
+	var boss_index := 5 if encounter == "practice" and kind == "colossus" else bosses_defeated
+	boss.max_health = 5.0 * minf(99.0, floorf(100.0 - 780.0 / (12.0 + boss_index)))*challenge_scale("boss")
+	if kind == "comet":
+		var normal_blasts := mini(16, 10 + maxi(0, bosses_defeated - 3) / 4)
+		boss.max_health = ceili(normal_blasts * challenge_scale("boss")) * comets.BOSS_DAMAGE
+	if kind == "colossus": boss.max_health *= 2.3
 	boss.health = boss.max_health
 	add_child(boss)
 	boss.step(0.0)
-	var guards: Array = enemies.filter(func(enemy: Node2D) -> bool: return enemy.position.y < arena.y*0.5)
+	var guard_region := boss_playfield()
+	guard_region.position.y = -arena.y
+	guard_region.size.y = arena.y * 1.5
+	var guards: Array = enemies.filter(func(enemy: Node2D) -> bool: return guard_region.has_point(enemy.position)) if kind not in ["comet","colossus"] else []
 	for i in range(guards.size()):
+		guards[i].remove_meta("formation")
+		guards[i].remove_meta("formation_committed")
+		guards[i].remove_meta("formation_departing")
+		guards[i].reset_escape_plan()
 		guards[i].shield_guard = true
 		guards[i].guard_angle = TAU * float(i) / maxf(1.0, guards.size())
 	boss.guard_total = guards.size()
@@ -443,12 +859,21 @@ func begin_boss(kind: String) -> void:
 func defeat_boss(defeated: Node2D) -> void:
 	if state != State.PLAYING or defeated != boss:
 		return
+	record_action("boss_destroyed")
+	if encounter == "practice":
+		practice_defeated = true
+	elif defeated.get_meta("endless_encounter", false):
+		progress.record_boss_victory(defeated.kind)
 	var was_gravity: bool = defeated.kind in ["black", "white"]
 	combat.vibrate("gravity" if was_gravity else "enemy")
-	add_score(1500 + bosses_defeated * 250)
-	bosses_defeated += 1
+	add_score((4500 if defeated.kind=="colossus" else 1500) + bosses_defeated * 250)
+	if defeated.kind=="colossus":
+		colossi_defeated += 1
+		last_colossus_milestone = bosses_defeated-bosses_defeated%COLOSSUS_INTERVAL
+	else:
+		bosses_defeated += 1
 	choose_sector_light()
-	if defeated.phase in ["warning", "active", "clearing"]:
+	if defeated.kind!="colossus" and defeated.phase in ["warning", "active", "clearing"]:
 		create_lingering_well(defeated, false)
 	# Each final design has its own authored destruction; only gravity bosses
 	# open a death well. A detached in-progress attack remains independent.
@@ -459,7 +884,7 @@ func defeat_boss(defeated: Node2D) -> void:
 	ship.invulnerable = maxf(ship.invulnerable, 2.5)
 	boss_drops(Vector2(ship.position.x, ship.position.y - 130.0))
 	recovery_time = 3.0
-	boss_timer = rng.randf_range(40.0, 55.0)
+	boss_timer = 0.0 if colossus_due() else rng.randf_range(40.0, 55.0)
 	wave_timer = 0.5
 	asteroid_timer = 4.0
 	sound.set_boss_music(false)
@@ -468,9 +893,24 @@ func defeat_boss(defeated: Node2D) -> void:
 	interface.refresh()
 	refresh_space()
 
+## The practice result waits for the real aftermath, just like the run recovery.
+func finish_boss_practice() -> void:
+	if state != State.PLAYING or encounter != "practice" or not practice_defeated:
+		return
+	state = State.WON
+	combat.cancel()
+	combat.stop_haptics()
+	pointer_id = -1
+	update_laser(0.0)
+	sound.silence()
+	clear_hazards()
+	progress.record_practice_victory(practice_kind)
+	progress.save()
+	interface.refresh()
+
 ## Return true while any surviving alien is assigned to the current boss's shield.
 func boss_is_shielded() -> bool:
-	return enemies.any(func(enemy: Node2D) -> bool: return enemy.shield_guard)
+	return (is_instance_valid(boss) and boss.kind == "comet") or enemies.any(func(enemy: Node2D) -> bool: return enemy.shield_guard)
 
 ## Check both the live boss and detached wells, so tap controls continue after a gravity boss dies.
 func gravity_is_active() -> bool:
@@ -515,7 +955,7 @@ func update_laser(delta: float) -> void:
 		laser = Projectile.new()
 		laser.continuous = true
 		add_child(laser)
-	laser.visual_brightness = progress.laser_brightness
+	laser.visual_brightness = minf(progress.laser_brightness, 0.55) if progress.reduced_effects else progress.laser_brightness
 	var muzzle: Vector2 = ship.muzzle_position(weapons.level, 0, true)
 	laser.setup_laser(muzzle, Vector2(muzzle.x, playfield_top()))
 	laser.age += delta
@@ -531,9 +971,12 @@ func update_laser(delta: float) -> void:
 		var kind := "boss" if actor == boss else ("enemy" if enemies.has(actor) else "rock")
 		if not target_is_exposed(actor, kind):
 			continue
-		var at: Vector2 = actor.body_position if kind == "boss" else actor.position
+		var at: Vector2 = target_position(actor,kind)
 		var radius: float = actor.hit_radius() if kind == "boss" else (Enemy.HIT_RADIUS if kind == "enemy" else actor.radius)
-		if not visible_shot_intersects(laser, at, radius):
+		# The optical ray stops exactly at a boss surface. Preserve that
+		# contact despite float rounding at the segment/circle boundary.
+		var surface_contact: bool = kind == "boss" and laser.absorbed and laser.contact_point.distance_to(at) <= radius+0.05
+		if not surface_contact and not visible_shot_intersects(laser, at, radius):
 			continue
 		var id := actor.get_instance_id()
 		var exposure: float = laser_exposure.get(id, 0.0) + delta
@@ -542,7 +985,7 @@ func update_laser(delta: float) -> void:
 				damage_target(actor, kind, int(exposure / 0.25))
 				exposure = fmod(exposure, 0.25)
 			else:
-				damage_target(actor, kind, int(ceil(actor.health)))
+				damage_target(actor, kind, int(ceil(actor.health)), laser_hit_source(at, radius))
 				continue
 		contacts[id] = exposure
 	laser_exposure = contacts
@@ -551,11 +994,30 @@ func update_laser(delta: float) -> void:
 ## white cores curve it around their exterior. Bounded short segments prevent
 ## either light or its collision path from tunnelling through an opaque center.
 func reflected_laser(start: Vector2, pressure_delta: float = 0.0) -> Array[Vector2]:
+	laser_segment_reflections.clear()
 	var segments: Array[Vector2] = []
 	var fields := gravity_fields.active_wells()
 	var origin := start
 	var direction := Vector2.UP
 	var visited: Array[Node2D] = []
+	# Index conservative visible bounds once per beam, rather than rechecking
+	# every rock's exposure and polygon for every eight-pixel ray segment.
+	# Padding covers the complete next segment even across a cell boundary.
+	const CELL := 96.0
+	var rock_bins := {}
+	var visible_rocks: Array[Node2D] = []
+	for rock: Node2D in asteroids:
+		if not target_is_exposed(rock,"rock"): continue
+		visible_rocks.append(rock)
+		var padding: float = rock.collision_radius()+12.0
+		var low := Vector2i(((rock.position-Vector2.ONE*padding)/CELL).floor())
+		var high := Vector2i(((rock.position+Vector2.ONE*padding)/CELL).floor())
+		for x in range(low.x,high.x+1):
+			for y in range(low.y,high.y+1):
+				var cell := Vector2i(x,y)
+				if not rock_bins.has(cell): rock_bins[cell] = []
+				rock_bins[cell].append(rock)
+	var boss_exposed: bool = is_instance_valid(boss) and target_is_exposed(boss,"boss")
 	for step in range(384):
 		direction=curved_velocity(origin,direction*1800.0,8.0/1800.0,fields).normalized()
 		var guarded := EnergyOptics.white_safe_step(origin,origin+direction*8.0,direction*1800.0,fields,14.0)
@@ -564,15 +1026,18 @@ func reflected_laser(start: Vector2, pressure_delta: float = 0.0) -> Array[Vecto
 		if distance < 0.0001: break
 		direction=(next-origin)/distance
 		var reflector: Node2D
+		var reflection_normal := Vector2.ZERO
 		var absorbed := false
-		for rock in asteroids:
-			if visited.has(rock) or not target_is_exposed(rock,"rock"): continue
-			var hit := ray_circle(origin,direction,rock.position,rock.radius)
-			if hit >= 0.0 and hit < distance:
-				distance=hit
+		var candidates: Array = visible_rocks if distance>12.0 else rock_bins.get(Vector2i((origin/CELL).floor()),[])
+		for rock: Node2D in candidates:
+			if visited.has(rock): continue
+			var hit: Dictionary = rock.ray_contact(origin,direction,distance)
+			if not hit.is_empty() and hit.distance < distance:
+				distance=hit.distance
 				reflector=rock
-		if is_instance_valid(boss) and target_is_exposed(boss,"boss"):
-			var hit := ray_circle(origin,direction,boss.body_position,boss.shield_radius() if boss_is_shielded() else boss.hit_radius())
+				reflection_normal=hit.normal
+		if boss_exposed:
+			var hit := ray_circle(origin,direction,boss.body_position if boss_is_shielded() else target_position(boss,"boss"),boss.shield_radius() if boss_is_shielded() else boss.hit_radius())
 			if hit >= 0.0 and hit <= distance:
 				distance=hit
 				reflector=null
@@ -581,8 +1046,10 @@ func reflected_laser(start: Vector2, pressure_delta: float = 0.0) -> Array[Vecto
 		var core_hit := EnergyOptics.first_core(origin,end,fields)
 		if not core_hit.is_empty():
 			segments.append_array([origin,core_hit.at])
+			laser_segment_reflections.append(not visited.is_empty())
 			break
 		segments.append_array([origin,end])
+		laser_segment_reflections.append(not visited.is_empty())
 		if absorbed:
 			if is_instance_valid(laser):
 				laser.absorbed=true
@@ -591,12 +1058,19 @@ func reflected_laser(start: Vector2, pressure_delta: float = 0.0) -> Array[Vecto
 		if reflector != null:
 			if visited.size() >= 3: break
 			visited.append(reflector)
-			var normal: Vector2=(end-reflector.position).normalized()
+			var normal: Vector2=reflection_normal
 			if pressure_delta>0.0:
+				if not reflector.has_meta("training_reflected"):
+					record_action("laser_reflected")
+					reflector.set_meta("training_reflected",true)
+				if reflector.velocity.y < -35.0 and not reflector.has_meta("training_pushed"):
+					record_action("laser_push")
+					reflector.set_meta("training_pushed",true)
 				var push := (direction-normal*0.7).normalized()
 				reflector.velocity += push*180.0*pow(20.0/reflector.radius,2.0)*pressure_delta
 				reflector.velocity=reflector.velocity.limit_length(550.0)
 				reflector.player_deflected=true
+				reflector.set_meta("redirect_source","laser_rock")
 			direction=direction-2.0*direction.dot(normal)*normal
 			if direction.y>0.0:
 				direction=Vector2(normal.y,-normal.x)
@@ -610,6 +1084,14 @@ func reflected_laser(start: Vector2, pressure_delta: float = 0.0) -> Array[Vecto
 		if origin.y < -24.0 or origin.y > arena.y+24.0 or origin.x < -30.0 or origin.x > arena.x+30.0: break
 	return segments
 
+## Credit the first actual laser contact, not an unrelated reflection elsewhere.
+func laser_hit_source(at: Vector2, radius: float) -> String:
+	for i in range(0,laser.beam_segments.size()-1,2):
+		var clipped := clipped_shot_segment(laser.beam_segments[i],laser.beam_segments[i+1])
+		if clipped.size()==2 and Geometry2D.get_closest_point_to_segment(at,clipped[0],clipped[1]).distance_to(at)<=radius+5.0:
+			return "reflected_laser" if i/2<laser_segment_reflections.size() and laser_segment_reflections[i/2] else "laser"
+	return "laser"
+
 ## Positive distance to the entry surface, or -1 if the ray misses the circle.
 func ray_circle(origin: Vector2, direction: Vector2, center: Vector2, radius: float) -> float:
 	var offset := origin-center
@@ -618,6 +1100,19 @@ func ray_circle(origin: Vector2, direction: Vector2, center: Vector2, radius: fl
 	if discriminant < 0.0:
 		return -1.0
 	return maxf(0.0, -projection-sqrt(discriminant)) if offset.length() <= radius or -projection-sqrt(discriminant) >= 0 else -1.0
+
+## Locate the first entry into the cockpit on the same bent path as the hit.
+func shot_hull_contact(shot: Node2D) -> Vector2:
+	var path: Array[Vector2] = shot.motion_segments
+	if path.is_empty():
+		path = [shot.previous_position, shot.position]
+	for index in range(0, path.size() - 1, 2):
+		var motion := path[index + 1] - path[index]
+		var direction := motion.normalized()
+		var entry := ray_circle(path[index], direction, ship.position, Ship.HIT_RADIUS + 3.0)
+		if entry >= 0.0 and entry <= motion.length():
+			return path[index] + direction * entry
+	return ship.position
 
 ## Explicitly remove hostile actors/projectiles for emergency recovery; ordinary boss victory does not call this.
 func clear_hazards() -> void:
@@ -629,16 +1124,65 @@ func clear_hazards() -> void:
 		remove_projectile(shot)
 
 ## Animate background and transient particles outside physics; freeze all visual time while paused.
+func presentation_effects_busy() -> bool:
+	if comets.busy() or combat_presentation.busy(): return true
+	if death_time > 0.0 or not electron_beam.detonations.is_empty() or not gravity_fields.collapses.is_empty() or not gravity_fields.exits.is_empty() or not gravity_fields.shockwaves.is_empty() or not particles.is_empty(): return true
+	for age in impact_visual.ages:
+		if age < impact_visual.DURATION: return true
+	return false
+
 func _process(delta: float) -> void:
-	if death_time > 0.0:
+	if resume_ready_time > 0.0:
+		resume_ready_time = maxf(0.0, resume_ready_time - delta)
+		interface.queue_redraw()
+		if resume_ready_time == 0.0:
+			sound.set_paused(false)
+		return
+	if tutorial.active and state == State.PLAYING:
+		tutorial.animate_instructions(delta)
+		tutorial.advance_transition(delta)
+	if tutorial.active and tutorial.waiting and not tutorial.transitioning and not tutorial.resolving:
+		return
+	if state == State.TRANSITION:
+		launch_age += delta
+		var t := smoothstep(0.0,0.8,launch_age)
+		ship.position = launch_from.lerp(cruise_position(),t)
+		ship.scale = launch_scale.lerp(Vector2.ONE,t)
+		ship.rotation = lerp_angle(launch_angle,0.0,t)
+		ship.engine_burn.set_load(0.15+sin(t*PI)*0.3)
+		ship.engine_burn.advance(delta)
+		if launch_age>=0.8:
+			state = State.PLAYING
+			ship.target_position = ship.position
+			if launch_tutorial: tutorial.begin(launch_essentials)
+			elif launch_mission>=0: missions.begin(launch_mission)
+			elif encounter == "practice":
+				sound.set_boss_music(true)
+				sound.play_effect("boss_warning")
+			interface.refresh()
+	elif state == State.MENU:
+		ship.position = Vector2(arena.x*0.5+sin(visual_time*0.45)*7.0,arena.y*0.475+sin(visual_time*1.3)*9.0)
+		ship.rotation = sin(visual_time*0.75)*0.035
+		ship.engine_burn.set_load(0.12+sin(visual_time*2.0)*0.025)
+		ship.engine_burn.advance(delta)
+	if death_time > 0.0 and state != State.PAUSED:
 		update_death_animation(delta)
 	if state != State.PAUSED:
+		update_flight_camera(delta)
 		shake_time = maxf(0.0, shake_time - delta)
 		shake_strength = move_toward(shake_strength, 0.0, delta * 24.0)
 		visual_time += delta
+		comets.advance_visuals(delta)
+		combat.advance_tap_ripples(delta)
+		flight_fog.step(delta)
 		impact_visual.step(delta)
+		combat_presentation.step(delta)
 		shield_visual.step(delta)
 		gravity_fields.visual_step(delta)
+		# Sample cosmetic rolls between physics ticks on high-refresh screens.
+		if ship.visible:
+			ship.apply_dodge_attachments(Engine.get_physics_interpolation_fraction()/float(Engine.physics_ticks_per_second))
+			ship.queue_redraw()
 		sector_light = sector_light.slerp(target_light, 1.0-exp(-delta*0.035)).normalized()
 		if state != State.PLAYING:
 			ship.animate(delta)
@@ -652,26 +1196,46 @@ func _process(delta: float) -> void:
 	interface.queue_redraw()
 	refresh_space()
 
+func _draw() -> void:
+	if wing_fraction == 0.0 or boss_sector_left < 0.0 or state not in [State.PLAYING, State.PAUSED]:
+		return
+	var sector := boss_playfield()
+	var bounds := flight_bounds()
+	var glow := 0.32 + 0.12 * sin(visual_time * 5.0)
+	for side in [-1.0, 1.0]:
+		var edge := sector.position.x if side < 0.0 else sector.end.x
+		var at: float = edge - side * 12.0
+		for tick in range(7):
+			var y := lerpf(bounds.position.y, bounds.end.y, float(tick) / 6.0)
+			var length := 18.0 if tick in [0, 6] else 8.0
+			draw_line(Vector2(at, y), Vector2(at - side * length, y), Color(1.0, 0.58, 0.25, glow), 2.0, true)
+		draw_line(Vector2(at, bounds.position.y), Vector2(at, bounds.end.y), Color(1.0, 0.58, 0.25, glow * 0.5), 1.0, true)
+
 ## Synchronize background and refraction shader data with the current actors and visual clock.
 func refresh_space() -> void:
-	space_background.update_background(arena, visual_time, self)
+	space_background.update_background(view_size, visual_time, self)
 	space_background.sky_material.set_shader_parameter("sector_light", sector_light)
 	space_background.sky_material.set_shader_parameter("light_period", float(bosses_defeated))
 	var jitter := Vector2.ZERO
-	if progress.screen_shake_enabled and shake_time > 0.0:
+	if progress.screen_shake_enabled and not progress.reduced_effects and shake_time > 0.0:
 		jitter = Vector2(sin(visual_time * 91.0), cos(visual_time * 73.0)) * shake_strength
 	space_background.sky_material.set_shader_parameter("camera_jitter", jitter)
 	space_folds.update_effects(self)
+	flight_fog.refresh()
 	gravity_fields.update_visuals()
 
 ## Move ordinary aliens or orbit guards, resolve swept ship contact, and fire aimed shots at per-enemy intervals.
 func update_enemies(delta: float) -> void:
+	var firing_view := visible_playfield()
+	firing_view.position.x += Enemy.HIT_RADIUS
+	firing_view.size.x -= Enemy.HIT_RADIUS * 2.0
 	for enemy in enemies.duplicate():
 		if not enemies.has(enemy):
 			continue
 		if shield_zap_if_close(enemy,enemy.position,enemy.position):
 			continue
-		if combat.controls_actor(enemy):
+		if electron_beam.stunned(enemy) or combat.controls_actor(enemy):
+			enemy.clear_attack_cue()
 			continue
 		if is_instance_valid(boss) and enemy.summoned:
 			enemy.fold_origin = boss.body_position + Vector2(0, 42)
@@ -682,33 +1246,54 @@ func update_enemies(delta: float) -> void:
 				var orbit: Vector2 = boss.body_position + Vector2(cos(enemy.guard_angle), sin(enemy.guard_angle)) * boss.guard_orbit_radii()
 				enemy.position = enemy.position.move_toward(orbit, 240.0 * delta)
 			enemy.queue_redraw()
-		else:
+		elif not formations.advance(enemy,delta):
 			enemy.advance(delta, ship.position)
-		if enemy.motion_phase == "flight":
+		if black_hole_traffic.affect(enemy,enemy.previous_position,delta):
+			continue
+		if enemy.motion_phase == "flight" and not enemy.has_meta("formation") and not enemy.has_meta("gravity_arrival"):
 			enemy.position.x = clampf(enemy.position.x, 32.0, arena.x - 32.0)
 		if shield_zap_if_close(enemy,enemy.previous_position,enemy.position):
 			continue
 		var closest := Geometry2D.get_closest_point_to_segment(ship.position, enemy.previous_position, enemy.position)
 		if closest.distance_to(ship.position) < protected_contact_radius() + Enemy.HIT_RADIUS:
-			handle_alien_collision(enemy)
+			handle_alien_collision(enemy, closest)
 			if state != State.PLAYING:
 				return
 			continue
+		enemy.update_escape_warning(delta,arena.y,enemy.get_meta("formation_committed",false))
 		if enemy.position.y > arena.y + Enemy.HIT_RADIUS:
-			spawn_escape_cannon(enemy.rear_muzzle_position())
+			record_action("alien_escaped")
 			remove_enemy(enemy)
 			continue
-		if not gravity_is_active() and enemy.motion_phase == "flight" and enemy.position.y > top_inset + 110.0 and enemy.position.y < ship.position.y - 90.0:
+		# Consume events even offscreen, so side passages cannot queue a surprise
+		# volley for the next entrance. Every formation member fires on a maneuver;
+		# the difficulty lottery still controls ordinary timed shots.
+		var maneuver: bool = enemy.consume_maneuver_shot() and not tutorial.active
+		var visible_source := firing_view.has_point(enemy.position)
+		var has_reaction_room: bool = enemy.position.distance_to(ship.position) >= 90.0
+		var visible_maneuver: bool = maneuver and visible_source and has_reaction_room
+		var timed_zone: bool = enemy.can_shoot and visible_source and has_reaction_room \
+			and enemy.position.y > top_inset + 110.0 and enemy.position.y < cruise_position().y - 90.0
+		var firing_allowed: bool = not gravity_is_active() and enemy.motion_phase == "flight"
+		var timed_allowed := timed_zone and firing_allowed
+		if timed_allowed:
 			enemy.shot_timer -= delta
-			if enemy.shot_timer <= 0.0:
-				var aim: Vector2 = (ship.position - enemy.position).normalized()
-				spawn_hostile_shot(enemy.muzzle_position(), aim * (215.0 if enemy.summoned else 180.0))
-				enemy.shot_timer = rng.randf_range(1.05, 1.9) / difficulty_scale()
+		enemy.update_attack_cue(timed_allowed, ship.position)
+		if (visible_maneuver and firing_allowed) or (timed_allowed and enemy.shot_timer <= 0.0):
+			fire_alien_shot(enemy, visible_maneuver)
+
+## A turn/pause volley replaces a timed volley instead of stacking with it.
+func fire_alien_shot(enemy: Node2D, maneuver: bool = false) -> void:
+	var aim: Vector2 = enemy.shot_direction(ship.position, maneuver)
+	spawn_hostile_shot(enemy.muzzle_position(),aim*(215.0 if enemy.summoned else 180.0))
+	enemy.clear_attack_cue()
+	enemy.shot_timer = enemy.authored_shot_interval/challenge_scale("shots") if enemy.authored_shot_interval>0.0 else rng.randf_range(2.0,3.4)*alien_shot_interval_scale()
 
 ## Delegate the current weapon pattern and return its cooldown to the held-control fire timer.
 func fire_player_shot() -> float:
 	if combat.gravity_blocks_control():
 		return 0.17
+	record_action("primary_shot")
 	return weapons.fire(self)
 
 ## Legacy single-enemy volley helper; normal enemies now fire using their individual timers.
@@ -732,12 +1317,13 @@ func update_projectiles(delta: float) -> void:
 	for shot in projectiles.duplicate():
 		if not projectiles.has(shot):
 			continue
+		if not combat.hazards_protected() and shot.has_meta(ShieldDeflection.STATE):
+			shot.remove_meta(ShieldDeflection.STATE)
 		if is_instance_valid(shot.homing_target) and not shot.homing_target.is_queued_for_deletion():
-			var aim: Vector2 = shot.homing_target.body_position if shot.homing_target == boss else shot.homing_target.position
-			var speed := 1225.0 if shot.kind == "doom" else 660.0
-			shot.velocity = shot.velocity.normalized().lerp((aim-shot.position).normalized(), 1.0-exp(-delta*4.0)).normalized()*speed
+			var aim: Vector2 = target_position(shot.homing_target,"boss" if shot.homing_target == boss else "enemy")
+			shot.velocity = shot.velocity.normalized().lerp((aim-shot.position).normalized(), 1.0-exp(-delta*4.0)).normalized()*660.0
 		bend_projectile(shot, delta)
-		if shot.hostile and shot.kind != "doom" and combat.hazards_protected():
+		if shot.hostile and combat.hazards_protected():
 			deflect_shield_projectile(shot, delta)
 		shot.advance(delta)
 		# Stop the physical sweep at the first core. Targets before it can still
@@ -747,50 +1333,32 @@ func update_projectiles(delta: float) -> void:
 			shot.position=core_hit.at
 			shot.motion_segments.resize(int(core_hit.segment)+2)
 			shot.motion_segments[-1]=shot.position
-		if shot.hostile and shot.kind == "doom" and combat.hazards_protected() and shot.intersects(ship.position,combat.shield_radius()):
-			shield_visual.hit_ripple(shot.position)
-			gravity_fields.visual_shockwave(shot.position)
-			remove_projectile(shot)
-			continue
 		if shot.hostile:
 			if shot.intersects(ship.position, combat.shield_radius() if combat.hazards_protected() else Ship.HIT_RADIUS + 3.0):
 				if combat.hazards_protected():
-					if shot.kind == "doom":
-						gravity_fields.visual_shockwave(ship.position)
-						remove_projectile(shot)
-						continue
-					# Reposition at the lens boundary rather than deleting the shot. The
-					# curved escape path proves that the shield redirected its momentum.
-					var radial: Vector2 = (shot.position-ship.position).normalized()
-					if radial == Vector2.ZERO:
-						radial = Vector2.RIGHT
-					var side := 1.0 if shot.velocity.cross(radial) >= 0.0 else -1.0
-					shot.position = ship.position+radial*(combat.shield_radius()+2.0)
-					shield_visual.hit_ripple(shot.position)
-					shot.previous_position = shot.position
-					shot.velocity = (radial+radial.orthogonal()*side*1.4).normalized()*shot.velocity.length()
+					# The lens has already steered this shot before its swept move.
+					# A late overlap (including a moving shield) stays protected while
+					# the same continuous trajectory carries it away; never teleport.
+					if not shot.has_meta("shield_contact"):
+						shield_visual.hit_ripple(shot.position)
+						shot.set_meta("shield_contact",true)
 					shot.homing_target = null
-					shot.queue_redraw()
 					continue
+				var contact := shot_hull_contact(shot) if lives == 1 else Vector2.INF
 				remove_projectile(shot)
-				if shot.kind == "doom":
-					burst(ship.position, Color("b894ff"), 42)
-					sound.play_effect("rift")
-					if combat.shield_time > 0.0:
-						gravity_fields.visual_shockwave(ship.position)
-					else:
-						instant_loss("An escaped alien collapsed your ship.")
-				else:
-					damage_ship()
+				damage_ship("Enemy fire destroyed your ship.", contact)
 				if state != State.PLAYING:
 					return
+			elif not combat.hazards_protected():
+				var path: Array = shot.motion_segments if not shot.motion_segments.is_empty() else [shot.previous_position,shot.position]
+				ship.consider_near_miss(shot,path,0.0,Ship.HIT_RADIUS+3.0)
 		else:
 			var targets: Array[Dictionary] = []
 			for rock in asteroids:
-				if target_is_exposed(rock, "rock") and visible_shot_intersects(shot, rock.position, rock.radius):
+				if target_is_exposed(rock, "rock") and visible_shot_intersects_rock(shot, rock):
 					targets.append({"actor": rock, "type": "rock", "at": rock.position})
-			if is_instance_valid(boss) and target_is_exposed(boss, "boss") and visible_shot_intersects(shot, boss.body_position, boss.hit_radius()):
-				targets.append({"actor": boss, "type": "boss", "at": boss.body_position})
+			if is_instance_valid(boss) and target_is_exposed(boss, "boss") and visible_shot_intersects(shot, target_position(boss,"boss"), boss.hit_radius()):
+				targets.append({"actor": boss, "type": "boss", "at": target_position(boss,"boss")})
 			for enemy in enemies:
 				if target_is_exposed(enemy, "enemy") and visible_shot_intersects(shot, enemy.position, Enemy.HIT_RADIUS):
 					targets.append({"actor": enemy, "type": "enemy", "at": enemy.position})
@@ -814,36 +1382,30 @@ func update_projectiles(delta: float) -> void:
 			return
 		if projectiles.has(shot) and not core_hit.is_empty():
 			resolve_core_projectile(shot,core_hit)
-		if projectiles.has(shot) and (shot.expired or shot.position.y < -50 or (shot.position.y > arena.y + 100 and shot.kind != "doom") or shot.position.x < -80 or shot.position.x > arena.x + 80):
+		if projectiles.has(shot) and (shot.expired or shot.position.y < -50 or shot.position.y > arena.y + 100 or shot.position.x < -80 or shot.position.x > arena.x + 80):
 			remove_projectile(shot)
 
-## A shield is a gravity lens, not a wall. It steers hostile projectiles onto a
-## tangent while preserving speed; doom cannons lose their homing lock once bent.
+## A shield steers hostile projectiles onto a tangent while preserving speed.
 func deflect_shield_projectile(shot: Node2D, delta: float) -> void:
-	var offset: Vector2 = shot.position-ship.position
-	var distance := maxf(offset.length(),1.0)
-	var reach := combat.shield_radius()+120.0
-	if distance > reach:
-		return
-	var radial := offset/distance
-	var approach := maxf(0.0,-shot.velocity.normalized().dot(radial))
-	if approach <= 0.0:
-		return
-	var side := 1.0 if shot.velocity.cross(radial) >= 0.0 else -1.0
-	var tangent := radial.orthogonal()*side
-	var desired: Vector2 = (radial*0.72+tangent*1.25).normalized()*shot.velocity.length()
-	var strength := approach*pow(1.0-clampf(distance/reach,0.0,1.0),1.35)
-	shot.velocity = shot.velocity.lerp(desired,clampf((1.0-exp(-delta*26.0))*strength*3.2,0.0,0.92)).normalized()*shot.velocity.length()
-	shot.queue_redraw()
+	if ShieldDeflection.steer(shot,ship.position,combat.shield_radius(),delta,false):
+		if combat.shield_time>0.0 and not shot.has_meta("shield_contact"):
+			shield_visual.hit_ripple(ship.position+ship.position.direction_to(shot.position)*combat.shield_radius())
+			shot.set_meta("shield_contact",true)
+		shot.homing_target = null
+		shot.queue_redraw()
 
 ## Partly visible targets are vulnerable. Only the actually visible swept shot
 ## segment can register a hit, so this does not restore offscreen spawn kills.
 func target_is_exposed(actor: Node2D, kind: String) -> bool:
-	var at: Vector2 = actor.body_position if kind == "boss" else actor.position
-	var radius: float = actor.hit_radius() if kind == "boss" else (actor.radius if kind == "rock" else Enemy.HIT_RADIUS)
+	if kind == "rock" and comets.protected_by_forge(actor): return false
+	var at: Vector2 = target_position(actor,kind)
+	var radius: float = target_radius(actor,kind)
 	if kind == "boss" and actor.phase == "arrival":
 		return false
-	var nearest := at.clamp(Vector2(0,playfield_top()),arena)
+	if kind == "boss" and actor.has_method("can_take_damage") and not actor.can_take_damage():
+		return false
+	var view := visible_playfield()
+	var nearest := at.clamp(Vector2(view.position.x, playfield_top()), view.end)
 	return nearest.distance_squared_to(at) <= radius*radius
 
 ## Liang–Barsky clipping gives collision a real on-screen segment even if a
@@ -853,7 +1415,8 @@ func clipped_shot_segment(from: Vector2, to: Vector2) -> PackedVector2Array:
 	var low := 0.0
 	var high := 1.0
 	var p := [-step.x,step.x,-step.y,step.y]
-	var q := [from.x,arena.x-from.x,from.y-(playfield_top()),arena.y-from.y]
+	var view := visible_playfield()
+	var q := [from.x-view.position.x,view.end.x-from.x,from.y-playfield_top(),view.end.y-from.y]
 	for i in range(4):
 		if absf(p[i]) < 0.00001:
 			if q[i] < 0.0: return PackedVector2Array()
@@ -878,8 +1441,25 @@ func visible_shot_intersects(shot: Node2D, at: Vector2, radius: float) -> bool:
 			return true
 	return false
 
+## Ore collision follows the visible cut outline, including inherited fragment
+## scale. An invisible nominal-radius corner must never absorb a player's shot.
+func visible_shot_intersects_rock(shot: Node2D, rock: Node2D) -> bool:
+	var segments: Array[Vector2] = []
+	if shot.kind == "laser" and not shot.beam_segments.is_empty():
+		segments.assign(shot.beam_segments)
+	elif not shot.motion_segments.is_empty():
+		segments.assign(shot.motion_segments)
+	else:
+		segments.assign([shot.previous_position,shot.position])
+	for i in range(0,segments.size()-1,2):
+		var clipped := clipped_shot_segment(segments[i],segments[i+1])
+		if clipped.size()==2 and rock.intersects_sweep(clipped[0],clipped[1],5.0 if shot.kind=="laser" else 0.0):
+			return true
+	return false
+
 ## Route damage by actor type while enforcing exposure and the boss's alien shield gate.
 func damage_target(actor: Node2D, kind: String, amount: int, source: String = "other") -> void:
+	if electron_beam.stunned(actor): return
 	if not target_is_exposed(actor, kind):
 		return
 	if kind == "rock" and asteroids.has(actor):
@@ -890,7 +1470,9 @@ func damage_target(actor: Node2D, kind: String, amount: int, source: String = "o
 	elif kind == "enemy" and enemies.has(actor):
 		actor.health -= amount
 		if actor.health <= 0:
-			destroy_enemy(actor)
+			destroy_enemy(actor, true, source)
+		else:
+			combat_presentation.impact(actor.position,Color("93dfff"),0.65)
 
 ## Apply the rocket's area damage once per nearby target, excluding the target already hit directly.
 func detonate_rocket(at: Vector2, radius: float, direct_target: Node2D) -> void:
@@ -899,9 +1481,9 @@ func detonate_rocket(at: Vector2, radius: float, direct_target: Node2D) -> void:
 		if enemy != direct_target and enemy.position.distance_to(at) <= radius + Enemy.HIT_RADIUS:
 			damage_target(enemy, "enemy", 3)
 	for rock in asteroids.duplicate():
-		if rock != direct_target and rock.position.distance_to(at) <= radius + rock.radius:
+		if rock != direct_target and rock.position.distance_to(at) <= radius + rock.collision_radius():
 			damage_target(rock, "rock", 3)
-	if is_instance_valid(boss) and boss != direct_target and boss.body_position.distance_to(at) <= radius + boss.hit_radius():
+	if is_instance_valid(boss) and boss != direct_target and target_position(boss,"boss").distance_to(at) <= radius + boss.hit_radius():
 		damage_target(boss, "boss", 3)
 	sound.play_effect("burst")
 
@@ -911,16 +1493,20 @@ func remove_projectile(shot: Node2D) -> void:
 	shot.queue_free()
 
 ## Each tenth defeated small alien grants one drop, independent of swarm size.
-func destroy_enemy(enemy: Node2D, award_gravity_charge: bool = true) -> void:
+func destroy_enemy(enemy: Node2D, award_gravity_charge: bool = true, source: String = "other") -> void:
 	if not enemies.has(enemy):
 		return
+	missions.enemy_defeated(enemy,source)
+	record_action("enemy_destroyed")
+	if source == "reflected_laser":
+		record_action("reflected_laser_kill")
 	burst(enemy.position, enemy.tint, 18)
 	if award_gravity_charge:
 		combat.add_gravity_charge()
 	combat.vibrate("enemy")
-	maybe_drop_pickup(enemy.position)
+	maybe_drop_pickup(enemy.position, enemy.get_meta("opening_carrier", false))
 	var broke_last_guard: bool = enemy.shield_guard and enemies.filter(func(candidate: Node2D) -> bool: return candidate.shield_guard).size() == 1
-	remove_enemy(enemy)
+	remove_enemy(enemy, source != "ram")
 	if broke_last_guard and is_instance_valid(boss):
 		guard_break_time = 0.28
 		burst(boss.body_position, Color("7bdfff"), 36)
@@ -930,21 +1516,33 @@ func destroy_enemy(enemy: Node2D, award_gravity_charge: bool = true) -> void:
 	sound.play_effect("burst")
 
 ## Remove an alien without kill rewards; used for escape, contact, and explicit cleanup.
-func remove_enemy(enemy: Node2D) -> void:
+func remove_enemy(enemy: Node2D, intercepted: bool = false) -> void:
+	if not enemies.has(enemy):
+		return
+	var group: Dictionary = enemy.drop_group
+	if group.get("eligible", false):
+		group.remaining -= 1
+		group.all_intercepted = group.all_intercepted and intercepted
+		if group.remaining == 0 and group.all_intercepted:
+			record_action("clean_interceptions")
+			add_score(150)
+			if pickup_notice_time <= 0.0:
+				pickup_notice = "FORMATION CLEARED  +150"
+				pickup_notice_time = 1.3
 	enemies.erase(enemy)
 	enemy.queue_free()
 
 ## Contact discharges hull energy into the alien. Hazard protection deflects it
 ## instead; invulnerability prevents repeated life loss, not the impact visual.
-func handle_alien_collision(enemy: Node2D) -> void:
+func handle_alien_collision(enemy: Node2D, contact: Vector2 = Vector2.INF) -> void:
 	if not enemies.has(enemy): return
 	if combat.hazards_protected():
 		zap_alien(enemy)
 		return
 	# The transient effect is also used during a lethal collision before the menu.
 	impact_visual.play_collision(ship.position,enemy.position)
-	destroy_enemy(enemy)
-	damage_ship("An alien collided with your ship.")
+	destroy_enemy(enemy, true, "ram")
+	damage_ship("An alien collided with your ship.", contact)
 
 ## Boss loot is exactly three pickups. Special weapons never enter swarm rolls.
 func boss_drops(at: Vector2) -> void:
@@ -953,34 +1551,41 @@ func boss_drops(at: Vector2) -> void:
 		oldest.queue_free()
 	spawn_pickup(at+Vector2(-46,0), "electron" if rng.randf() < 0.30 else "laser", true)
 	spawn_pickup(at, "weapon", true)
-	spawn_pickup(at+Vector2(46,0), "shield", true)
+	spawn_pickup(at+Vector2(46,0), "shield" if rng.randf() < minf(1.0,challenge_scale("shield")) else "life", true)
 
 ## Each tenth alien supplies one support drop. Higher primary tiers remain
 ## possible; laser/electron rewards require a boss or a clean large-rock family.
-func guaranteed_drop(at: Vector2) -> void:
+func guaranteed_drop(at: Vector2, first_weapon: bool = false) -> void:
 	if pickups.size() >= 12:
 		var oldest: Node2D = pickups.pop_front()
 		oldest.queue_free()
-	spawn_pickup(at, "weapon" if rng.randf() < 0.50 else "life")
+	var pickup := spawn_pickup(at, "weapon" if first_weapon or rng.randf() < 0.50 else "life")
+	if first_weapon and is_instance_valid(pickup):
+		opening_weapon_delivered = true
+		pickup.velocity.y = 144.0
 
 ## Count across swarms so small groups cannot repeatedly trigger bonus drops.
 ## Boss and complete asteroid-family rewards have their own unchanged rules.
-func maybe_drop_pickup(at: Vector2) -> void:
+func maybe_drop_pickup(at: Vector2, opening_carrier: bool = false) -> void:
+	if missions.active: return # Authored levels supply their own equipment.
+	var needs_first_weapon: bool = encounter == "endless" and not opening_weapon_delivered and weapons.level == 0
+	if opening_carrier and needs_first_weapon:
+		guaranteed_drop(at, true)
 	kills_since_drop += 1
-	if kills_since_drop >= 10:
+	if kills_since_drop >= maxi(1,roundi(10.0/challenge_scale("drops"))):
 		kills_since_drop = 0
-		guaranteed_drop(at)
+		guaranteed_drop(at, needs_first_weapon and not opening_weapon_delivered)
 
 ## Create a bounded collectible inside the horizontal playfield; collection is handled separately.
-func spawn_pickup(at: Vector2, kind: String, exact: bool = false) -> void:
+func spawn_pickup(at: Vector2, kind: String, exact: bool = false) -> Node2D:
 	if pickups.size() >= 12:
-		return
+		return null
 	var pickup = Pickup.new()
 	if not exact and kind == "life" and rng.randf() < 0.25:
 		kind = "missiles"
 	# Remaining support drops are 3:1 hull to shield. Special weapons are
 	# awarded explicitly by boss_drops() or finish_asteroid_family().
-	if not exact and kind == "life" and rng.randf() < 0.25:
+	if not exact and kind == "life" and rng.randf() < 0.25*challenge_scale("shield"):
 		kind = "shield"
 	pickup.kind = kind
 	pickup.position = Vector2(clampf(at.x, 30.0, arena.x - 30.0), maxf(at.y, playfield_top()+20.0))
@@ -988,6 +1593,7 @@ func spawn_pickup(at: Vector2, kind: String, exact: bool = false) -> void:
 	pickup.phase = rng.randf_range(0.0, TAU)
 	add_child(pickup)
 	pickups.append(pickup)
+	return pickup
 
 ## Drift and magnetize drops, then collect using swept collision; suspend collection during tap-only gravity.
 func update_pickups(delta: float) -> void:
@@ -1011,6 +1617,7 @@ func update_pickups(delta: float) -> void:
 func collect_pickup(pickup: Node2D) -> void:
 	if not pickups.has(pickup):
 		return
+	record_action("pickup_"+pickup.kind)
 	if pickup.kind == "missiles":
 		combat.missiles = mini(99,combat.missiles+5)
 		pickup_notice = "TARGETED CANNONS +5"
@@ -1054,7 +1661,8 @@ func collect_pickup(pickup: Node2D) -> void:
 ## Add points to the run and update the in-memory endless high score.
 func add_score(points: int) -> void:
 	score += points
-	progress.record_score(encounter, score)
+	if encounter == "endless":
+		progress.record_score(flight_record_key(), score)
 
 ## Legacy developer selector; the public title screen always launches endless flight.
 func select_mode(mode: String) -> void:
@@ -1082,12 +1690,33 @@ func spawn_asteroid(at: Vector2, velocity: Vector2, radius: float, health: int =
 	asteroids.append(rock)
 	return rock
 
+## Comets use the existing ore physics and targeting, with their own finite
+## breakup family. Ordinary rocks and their primary-only rewards stay separate.
+func spawn_comet(at: Vector2, velocity: Vector2, radius: float, health: int = 0) -> Node2D:
+	# Pending blasts reserve a slot too, so an accepted nucleus never loses its
+	# explosion when a crowded shower fills the physics budget.
+	if asteroids.filter(func(rock: Node2D) -> bool: return rock is Comet).size()+comets.pending.size() >= comets.MAX_COMETS: return null
+	var rock := Comet.new()
+	rock.position = at
+	rock.previous_position = at
+	rock.velocity = velocity
+	rock.radius = radius
+	rock.health = health if health > 0 else (3 if radius < 26.0 else (5 if radius < 37.0 else 8))
+	rock.visual_seed = rng.randi()
+	rock.spin = rng.randf_range(-1.5,1.5)
+	rock.blast_family = comets.family()
+	add_child(rock)
+	asteroids.append(rock)
+	return rock
+
 ## Advance rocks, keep live-boss anchors aligned, and resolve swept ship contact or offscreen removal.
 func update_asteroids(delta: float) -> void:
 	for rock in asteroids.duplicate():
 		if not asteroids.has(rock):
 			continue
-		if combat.controls_actor(rock):
+		if not combat.hazards_protected() and rock.has_meta(ShieldDeflection.STATE):
+			rock.remove_meta(ShieldDeflection.STATE)
+		if electron_beam.stunned(rock) or combat.controls_actor(rock):
 			continue
 		# Asteroids keep inertia: gravity bends their flight permanently and never
 		# enters them into the surviving ships' return-position dictionary.
@@ -1095,62 +1724,85 @@ func update_asteroids(delta: float) -> void:
 			if well is PlayerWell and well.holds_steering():
 				rock.motion_phase = "flight"
 				rock.velocity += (well.well_position - rock.position).normalized() * 90.0 * delta
-				if delta > 0.0: rock.player_deflected = true
+				if delta > 0.0:
+					rock.player_deflected = true
+					rock.set_meta("redirect_source","gravity_rock")
 		if is_instance_valid(boss) and boss.kind == "asteroid":
 			rock.fold_origin = boss.body_position + Vector2(0, 42)
+		var shield_steering := false
+		if combat.hazards_protected() and rock.motion_phase=="flight":
+			shield_steering = ShieldDeflection.steer(rock,ship.position,combat.shield_radius(),delta,true)
+			if shield_steering:
+				rock.player_deflected = true
+				if rock is Comet: rock.emerging = false
+				if combat.shield_time>0.0 and not rock.has_meta("shield_contact"):
+					shield_visual.hit_ripple(ship.position+ship.position.direction_to(rock.position)*combat.shield_radius())
+					rock.set_meta("shield_contact",true)
 		rock.advance(delta, ship.position)
-		if combat.hazards_protected():
-			var shield_offset: Vector2 = rock.position-ship.position
-			var shield_distance := maxf(shield_offset.length(),1.0)
-			var shield_reach := combat.shield_radius()+95.0
-			if shield_distance < shield_reach and rock.velocity.dot(shield_offset) < 0.0:
-				var radial := shield_offset/shield_distance
-				var side := 1.0 if rock.velocity.cross(radial)>=0.0 else -1.0
-				var redirected: Vector2 = (radial*0.85+radial.orthogonal()*side).normalized()*rock.velocity.length()
-				rock.velocity=rock.velocity.lerp(redirected,clampf((1.0-shield_distance/shield_reach)*delta*8.0,0.0,0.82)).normalized()*rock.velocity.length()
-				if delta > 0.0: rock.player_deflected = true
+		if black_hole_traffic.affect(rock,rock.previous_position,delta):
+			continue
+		if shield_steering and combat.shield_time>0.0 and rock.velocity.y < -20.0:
+			rock.set_meta("redirect_source","shield_rock")
+			if not rock.has_meta("shield_returned"):
+				record_action("shield_return")
+				sound.play_effect("shield_return")
+				rock.set_meta("shield_returned",true)
 		var swallowed := false
 		for well in lingering_wells:
 			if well is PlayerWell and well.holds_steering() and rock.position.distance_to(well.well_position) < gravity_fields.core_radius(well)*(29.0/31.0):
-				hit_asteroid(rock, rock.health, false)
+				hit_asteroid(rock, rock.health, false, "absorbed")
 				swallowed = true
 				break
 		if swallowed:
 			continue
 		if rock.player_deflected and resolve_deflected_rock(rock):
 			continue
-		var closest := Geometry2D.get_closest_point_to_segment(ship.position, rock.previous_position, rock.position)
-		if closest.distance_to(ship.position) <= rock.radius + protected_contact_radius():
+		# Test relative motion against the currently rendered outline. Rock
+		# translation becomes an equal and opposite sweep of the ship core.
+		var relative_start: Vector2 = ship.position+rock.position-rock.previous_position
+		if rock.intersects_sweep(relative_start,ship.position,protected_contact_radius()):
 			if combat.hazards_protected():
-				var radial:Vector2=(rock.position-ship.position).normalized()
-				if radial==Vector2.ZERO: radial=Vector2.RIGHT
-				rock.position=ship.position+radial*(rock.radius+combat.shield_radius()+2.0)
-				shield_visual.hit_ripple(ship.position+radial*combat.shield_radius())
-				rock.previous_position=rock.position
-				rock.velocity=(radial+radial.orthogonal()).normalized()*maxf(rock.velocity.length(),120.0)
+				if not rock.has_meta("shield_contact"):
+					shield_visual.hit_ripple(rock.position)
+					rock.set_meta("shield_contact",true)
 				rock.player_deflected=true
 				continue
-			remove_asteroid(rock)
-			instant_loss("An asteroid struck your ship.")
+			if rock is Comet:
+				hit_asteroid(rock,rock.health)
+				comets.resolve()
+			else:
+				remove_asteroid(rock)
+				var contact: Vector2 = ship.position + ship.position.direction_to(rock.position) * Ship.HIT_RADIUS
+				instant_loss("An asteroid struck your ship.", contact)
 			if state != State.PLAYING:
 				return
 		elif rock.motion_phase == "flight" and (rock.position.y > arena.y + 80 or rock.position.y < -140 or rock.position.x < -140 or rock.position.x > arena.x + 140):
 			remove_asteroid(rock)
+		elif not combat.hazards_protected():
+			ship.consider_near_miss(rock,[rock.previous_position,rock.position],rock.collision_radius(),Ship.HIT_RADIUS)
 
 ## Redirected ore is a player weapon until destroyed. Resolve one impact and
 ## fracture immediately, preventing a single overlap from draining boss HP.
 func resolve_deflected_rock(rock: Node2D) -> bool:
 	for enemy in enemies.duplicate():
 		if not target_is_exposed(enemy,"enemy"): continue
-		var contact := Geometry2D.get_closest_point_to_segment(enemy.position,rock.previous_position,rock.position)
-		if contact.distance_to(enemy.position) <= rock.radius+Enemy.HIT_RADIUS:
-			destroy_enemy(enemy)
+		if rock.intersects_sweep(enemy.position+rock.position-rock.previous_position,enemy.position,Enemy.HIT_RADIUS):
+			if not rock is Comet:
+				destroy_enemy(enemy,true,str(rock.get_meta("redirect_source","other")))
 			hit_asteroid(rock,rock.health)
+			if rock is Comet: comets.resolve()
 			return true
 	if is_instance_valid(boss) and target_is_exposed(boss,"boss"):
-		var contact := Geometry2D.get_closest_point_to_segment(boss.body_position,rock.previous_position,rock.position)
-		if contact.distance_to(boss.body_position) <= rock.radius+(boss.shield_radius() if boss_is_shielded() else boss.hit_radius()):
+		var contact_center: Vector2 = boss.body_position if boss_is_shielded() else target_position(boss,"boss")
+		if rock.intersects_sweep(contact_center+rock.position-rock.previous_position,contact_center,boss.shield_radius() if boss_is_shielded() else boss.hit_radius()):
+			var target := boss
+			var health_before: float = target.health
+			var shield_return: bool = not rock is Comet and rock.get_meta("redirect_source", "") == "shield_rock"
+			if boss.kind == "asteroid" and not boss_is_shielded() and rock.get_meta("redirect_source", "") == "shield_rock":
+				boss.expose_core()
 			damage_target(boss,"boss",3)
+			if shield_return and target.health < health_before:
+				record_action("boss_rock_return")
 			hit_asteroid(rock,rock.health)
 			return true
 	return false
@@ -1158,6 +1810,7 @@ func resolve_deflected_rock(rock: Node2D) -> bool:
 ## Only weapon/shockwave destruction fractures ore. Absorbed rocks vanish whole.
 ## Removing the parent first prevents same-frame hits from duplicating its reward.
 func hit_asteroid(rock: Node2D, amount: int = 1, allow_split: bool = true, source: String = "other") -> void:
+	if electron_beam.stunned(rock): return
 	if not is_instance_valid(rock) or not asteroids.has(rock):
 		return
 	if amount <= 0:
@@ -1166,7 +1819,12 @@ func hit_asteroid(rock: Node2D, amount: int = 1, allow_split: bool = true, sourc
 		rock.reward_family.eligible = false
 	rock.health -= amount
 	rock.flash = 0.08
+	if rock.health > 0:
+		combat_presentation.impact(rock.position,Color("a9dcf2") if rock.visual_kind=="ice" else Color("ffc88d"),0.55)
 	if rock.health <= 0:
+		if rock is Comet:
+			comets.destroy(rock,allow_split,source)
+			return
 		combat.vibrate("enemy")
 		burst(rock.position, Color("76dfff") if rock.visual_kind == "ice" else Color("ffb16b"), 15)
 		remove_asteroid(rock, true)
@@ -1184,11 +1842,13 @@ func fracture_asteroid(rock: Node2D) -> void:
 	var travel: Vector2 = rock.velocity
 	var side := travel.normalized().orthogonal() if travel.length_squared() > 1.0 else Vector2.RIGHT
 	var offset: float = maxf(0.0, rock.radius - child_radius) * 0.65
+	var parts: Array[Dictionary] = rock.fracture_parts(side)
 	for direction in [-1.0, 1.0]:
 		var child := spawn_asteroid(rock.position + side * offset * direction,
 			travel + side * 62.0 * direction, child_radius, 0, Vector2.INF, Vector2.ZERO, rock.visual_kind)
 		child.rotation = rock.rotation + direction * 0.3
 		child.spin = rock.spin + direction * 0.65
+		child.inherit_fragment(parts[0 if direction < 0.0 else 1])
 		child.player_deflected = rock.player_deflected
 		child.reward_family = rock.reward_family
 		if not child.reward_family.is_empty():
@@ -1196,6 +1856,7 @@ func fracture_asteroid(rock: Node2D) -> void:
 
 ## Remove a rock from the update list before scheduling its node for deletion.
 func remove_asteroid(rock: Node2D, weapon_destroyed: bool = false) -> void:
+	if weapon_destroyed: record_action("rock_destroyed")
 	if not asteroids.has(rock): return
 	if not rock.reward_family.is_empty():
 		rock.reward_family.remaining -= 1
@@ -1224,21 +1885,28 @@ func lose_ship(reason: String) -> void:
 	ship.visible = false
 	loss_reason = reason
 	burst(ship.position, Color("ff816f"), 42)
-	sound.play_effect("hit")
+	sound.play_effect("hull_hit")
 	finish_run(false)
 
 ## Ordinary shots and alien collisions cost one of the three refillable hull lives.
-func damage_ship(reason: String = "Enemy fire destroyed your ship.") -> void:
-	if state != State.PLAYING or ship.invulnerable > 0.0 or combat.hazards_protected():
+func damage_ship(reason: String = "Enemy fire destroyed your ship.", contact: Vector2 = Vector2.INF) -> void:
+	if state != State.PLAYING or (tutorial.active and tutorial.resolving) or ship.invulnerable > 0.0 or combat.hazards_protected():
 		return
 	combat.vibrate("hit")
+	record_action("hull_hit")
 	lives -= 1
+	if combat.laser_active:
+		combat.previous_weapon = WeaponSystem.downgraded_level(combat.previous_weapon)
+	else:
+		weapons.level = WeaponSystem.downgraded_level(weapons.level)
+	ship.weapon_level = weapons.level
 	ship.set_hull_health(lives)
 	damage_flash = 0.6
 	burst(ship.position, Color("ff816f"), 28)
-	sound.play_effect("hit")
+	sound.play_effect("hull_hit")
 	if lives == 0:
 		loss_reason = reason
+		death_contact = contact
 		ship.visible = false
 		finish_run(false)
 		return
@@ -1254,12 +1922,16 @@ func use_emergency_life() -> bool:
 
 ## End a lost run and save records; the legacy win path delegates to endless boss victory handling.
 func finish_run(won: bool) -> void:
+	if tutorial.active:
+		tutorial.practice_loss()
+		return
 	if state != State.PLAYING:
 		return
 	if won:
 		if is_instance_valid(boss):
 			defeat_boss(boss)
 		return
+	record_failure()
 	state = State.LOST
 	update_laser(0.0)
 	sound.silence()
@@ -1271,13 +1943,25 @@ func finish_run(won: bool) -> void:
 	progress.save()
 	interface.refresh()
 
+## Surviving a failed objective is still a failed run. Share the same feedback
+## with lethal losses and count it exactly once, even if both happen together.
+func record_failure() -> void:
+	if failure_recorded or tutorial.active or encounter == "practice": return
+	failure_recorded = true
+	loss_sequence += 1
+	loss_quip = Difficulty.LOSS_LINES[(loss_sequence-1)%Difficulty.LOSS_LINES.size()]
+	var mode := "mission" if encounter == "mission" else "endless"
+	var first_boss_loss := mode == "endless" and bosses_defeated == 0 and not last_boss_reached.is_empty()
+	progress.early_losses[mode] = int(progress.early_losses[mode])+1 if elapsed < 35.0 or first_boss_loss else 0
+	suggest_difficulty = progress.early_losses[mode]>=3 and Difficulty.rank(run_difficulty)>0 and not progress.difficulty_hint_shown[mode]
+	if suggest_difficulty: progress.difficulty_hint_shown[mode] = true
+	progress.save()
+
 ## One distant light source moves gradually between sectors, never snapping
 ## the illumination of an already visible planet after a boss dies.
 func choose_sector_light() -> void:
 	var angle := rng.randf_range(0.0, TAU)
 	target_light = Vector3(cos(angle), sin(angle), rng.randf_range(0.3, 1.8)).normalized()
-	if state != State.PLAYING:
-		sector_light = target_light
 
 ## Freeze gameplay but delay the menu for a distinct, cause-specific destruction.
 func start_death_animation() -> void:
@@ -1288,7 +1972,7 @@ func start_death_animation() -> void:
 	death_synthetic = false
 	death_hole_color = Color("a45cff")
 	var reason := loss_reason.to_lower()
-	death_is_gravity = "black" in reason or "collapsed" in reason
+	death_is_gravity = "black" in reason
 	var cause := "black" if death_is_gravity else ("white" if "white" in reason else ("asteroid" if "asteroid" in reason else ("ram" if "collided" in reason or "ram" in reason else "shot")))
 	if death_is_gravity:
 		var nearest := INF
@@ -1299,14 +1983,26 @@ func start_death_animation() -> void:
 				death_target = well.well_position
 				death_radius = gravity_fields.core_radius(well)
 				death_hole_color = well.hole_color
-		# The escape cannon collapses around the ship rather than hiding it whole
-		# on the first frame. Its small horizon grows only after plates crumble.
+		# Finish the collapse even if the matching field has already closed.
 		if nearest == INF:
 			death_radius = 3.0
 			death_synthetic = true
+		else:
+			death_contact = death_target + death_target.direction_to(death_origin) * death_radius
+	elif cause == "white":
+		var bounds := physical_playfield()
+		var edge := death_origin.clamp(bounds.position, bounds.end)
+		var edges := [edge.x - bounds.position.x, bounds.end.x - edge.x, edge.y - bounds.position.y, bounds.end.y - edge.y]
+		match edges.find(edges.min()):
+			0: edge.x = bounds.position.x + 5.0
+			1: edge.x = bounds.end.x - 5.0
+			2: edge.y = bounds.position.y + 5.0
+			3: edge.y = bounds.end.y - 5.0
+		death_contact = edge
 	ship.invulnerable = 0.0
 	combat.cancel()
 	particles.clear()
+	combat_presentation.clear()
 	death_visual.begin(cause)
 
 ## Advance only debris and presentation after death; all collisions are frozen.
@@ -1327,29 +2023,50 @@ func pause_run() -> void:
 	if state != State.PLAYING:
 		return
 	state = State.PAUSED
+	resume_ready_time = 0.0
+	if tutorial.active: tutorial.hide()
 	combat.cancel()
 	pointer_id = -1
-	ship.target_x = ship.position.x
+	ship.target_position = ship.position
 	sound.set_paused(true)
 	combat.stop_haptics()
 	progress.save()
 	interface.refresh()
 
 ## Return from pause without restarting the encounter and re-enable the appropriate audio loop.
-func resume_run() -> void:
+func resume_run(ready: bool = false) -> void:
 	if state != State.PAUSED:
 		return
+	if tutorial.active: tutorial.show()
 	state = State.PLAYING
-	sound.set_paused(false)
+	resume_ready_time = RESUME_READY_SECONDS if ready and not (tutorial.active and tutorial.waiting) else 0.0
+	sound.set_paused(resume_ready_time > 0.0)
 	pointer_id = -1
 	interface.refresh()
 
-## Persist the mute preference and apply it to every active sound channel.
+## Music and effects share the same pause state but save independently.
 func toggle_sound() -> void:
 	progress.sound_enabled = not progress.sound_enabled
-	sound.enabled = progress.sound_enabled
+	sound.effects_enabled = progress.sound_enabled
 	sound.sync_enabled()
 	progress.save()
+	interface.refresh()
+
+func toggle_music() -> void:
+	progress.music_enabled = not progress.music_enabled
+	sound.music_enabled = progress.music_enabled
+	sound.sync_enabled()
+	progress.save()
+	interface.refresh()
+
+func toggle_reduced_effects() -> void:
+	progress.reduced_effects = not progress.reduced_effects
+	combat_presentation.reduced_effects = progress.reduced_effects
+	if progress.reduced_effects:
+		shake_time = 0.0
+		shake_strength = 0.0
+	progress.save()
+	refresh_space()
 	interface.refresh()
 
 ## Persist haptics independently of sound; disable any queued second hit pulse.
@@ -1381,27 +2098,18 @@ func toggle_distortion() -> void:
 	progress.save()
 	interface.refresh()
 
-## Asteroid impact and the escaped-alien cannon bypass all hull and backup lives.
-## A live shield is the sole exception and is never consumed by a single impact.
-func instant_loss(reason: String) -> void:
+## Unprotected asteroid impact ends the run regardless of remaining hull lives.
+func instant_loss(reason: String, contact: Vector2 = Vector2.INF) -> void:
 	if state != State.PLAYING or combat.shield_time > 0.0 or recoil_time > 0.0:
 		return
 	lives = 0
 	ship.visible = false
 	loss_reason = reason
+	death_contact = contact
 	combat.vibrate("hit")
 	burst(ship.position, Color("ff816f"), 42)
-	sound.play_effect("hit")
+	sound.play_effect("hull_hit")
 	finish_run(false)
-
-## The escaped alien attacks from below the viewport with a homing gravity cannon.
-func spawn_escape_cannon(at: Vector2) -> void:
-	var shot = weapons.spawn_shot(self, at, (ship.position - at).normalized() * 1225.0)
-	shot.kind = "doom"
-	shot.hostile = true
-	shot.homing_target = ship
-	sound.play_effect("rift")
-	combat.vibrate("gravity")
 
 ## Prepare natural gravity curvature before collision, with triple-strength
 ## matter attraction/repulsion and no forced orbital capture or homing reset.
@@ -1431,7 +2139,8 @@ func curved_velocity(at: Vector2, velocity: Vector2, delta: float, wells: Array)
 
 ## Append bounded short-lived particles; the cap prevents explosion-heavy weapons from growing work without limit.
 func burst(at: Vector2, tint: Color, count: int) -> void:
-	if count >= 28 and progress.screen_shake_enabled:
+	combat_presentation.burst(at,tint,count)
+	if count >= 28 and progress.screen_shake_enabled and not progress.reduced_effects:
 		shake_time = maxf(shake_time, 0.18)
 		shake_strength = maxf(shake_strength, minf(7.0, count * 0.12))
 	var debris_kind := "rock" if tint.r > 0.65 and tint.g > 0.55 and tint.b < 0.7 else ("energy" if tint.b > tint.r * 1.15 else "armor")
@@ -1443,91 +2152,84 @@ func burst(at: Vector2, tint: Color, count: int) -> void:
 ## Release is captured before GUI handling so lifting over a button cannot leave
 ## firing latched. Presses still pass through the GUI before gameplay sees them.
 func _input(event: InputEvent) -> void:
+	if tutorial.active and tutorial.transitioning: return
+	if tutorial.active and state == State.PLAYING and tutorial.waiting: return
 	if state != State.PLAYING:
 		return
 	if event is InputEventKey and event.keycode == KEY_SPACE and not event.pressed and combat.owns_pointer(-3):
 		combat.release(-3, ship.position)
 		get_viewport().set_input_as_handled()
 		return
-	if interface.route_special_touch(event):
+	if resume_ready_time == 0.0 and interface.route_special_touch(event):
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventScreenTouch and not event.pressed and combat.owns_pointer(event.index):
-		combat.release(event.index, event.position, event.canceled)
+		combat.release(event.index, screen_to_world(event.position), event.canceled)
 		get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION and combat.owns_pointer(-2):
-		combat.release(-2, event.position)
+		combat.release(-2, screen_to_world(event.position))
 		get_viewport().set_input_as_handled()
 
 ## Menus own their clicks; remaining input enters the exclusive gesture controller.
 func _unhandled_input(event: InputEvent) -> void:
+	if state == State.LOST and interface.frontend.presentation_busy(): return
+	if state == State.PAUSED and interface.frontend.effective_page() == "paused":
+		if (event is InputEventScreenTouch and not event.pressed) or (event is InputEventMouseButton and not event.pressed and event.button_index==MOUSE_BUTTON_LEFT and event.device!=InputEvent.DEVICE_ID_EMULATION):
+			var over_icon := false
+			for index in [1,2]:
+				over_icon = over_icon or interface.frontend.buttons[index].get_global_rect().has_point(event.position)
+			if not over_icon: resume_run(true)
+			return
+	if tutorial.active and (tutorial.transitioning or tutorial.waiting): return
+	if state == State.MENU and interface.frontend.page == "home" and not has_node("MattitStudio"):
+		if (event is InputEventScreenTouch and not event.pressed) or (event is InputEventMouseButton and not event.pressed and event.button_index==MOUSE_BUTTON_LEFT and event.device!=InputEvent.DEVICE_ID_EMULATION):
+			begin_launch()
+			return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode in [KEY_ESCAPE, KEY_P]:
 			if state == State.PLAYING:
 				pause_run()
 			elif state == State.PAUSED:
-				resume_run()
-		elif event.keycode in [KEY_ENTER, KEY_SPACE] and state in [State.MENU, State.LOST] and death_time <= 0.0:
-			start_run()
+				interface.frontend.page = "home"
+				resume_run(true)
+		elif event.keycode in [KEY_ENTER, KEY_SPACE] and state in [State.MENU, State.LOST, State.WON]:
+			if interface.frontend.effective_page() in ["home", "lost", "practice_report"]:
+				interface.frontend.activate(0)
 		elif event.keycode == KEY_SPACE and state == State.PLAYING and gravity_is_active():
 			combat.press(-3, ship.position)
 	if state != State.PLAYING:
 		return
 	if event is InputEventScreenTouch:
 		if event.pressed:
-			combat.press(event.index, event.position)
+			combat.press(event.index, screen_to_world(event.position))
 		else:
-			combat.release(event.index, event.position, event.canceled)
+			combat.release(event.index, screen_to_world(event.position), event.canceled)
 	elif event is InputEventScreenDrag:
-		combat.move(event.index, event.position)
+		combat.move(event.index, screen_to_world(event.position))
 	elif event is InputEventMouseButton and event.device != InputEvent.DEVICE_ID_EMULATION and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			combat.press(-2, event.position)
+			combat.press(-2, screen_to_world(event.position))
 		else:
-			combat.release(-2, event.position)
+			combat.release(-2, screen_to_world(event.position))
 	elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
-		combat.move(-2, event.position)
+		combat.move(-2, screen_to_world(event.position))
 
 ## Apply finger displacement to the steering target instead of teleporting the ship beneath the finger.
-func drag_to(x: float) -> void:
-	ship.target_x = clampf(ship.target_x + x - previous_pointer_x, 35.0, arena.x - 35.0)
-	previous_pointer_x = x
+func drag_to(screen_at: Vector2) -> void:
+	var displacement := screen_at - previous_pointer
+	var bounds := flight_bounds()
+	ship.record_swipe(displacement)
+	ship.target_position = (ship.target_position + displacement).clamp(bounds.position, bounds.end)
+	previous_pointer = screen_at
 
 ## Pause when the application loses focus or moves to the background.
 func _notification(what: int) -> void:
 	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED]:
+		if is_instance_valid(combat): combat.stop_haptics()
 		if is_instance_valid(interface) and interface.is_inside_tree():
 			pause_run()
 	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
 		progress.save()
-
-## Submit this object's visual geometry in local coordinates. Physics and collision rules are handled separately.
-func _draw() -> void:
-	if state == State.MENU:
-		var center := Vector2(arena.x * 0.5, arena.y * 0.475)
-		draw_circle(center, 120, Color(0.12,0.55,0.85,0.035))
-	# An escaped alien attacks from below. This indicator tracks its cannon until
-	# the fast projectile enters the playfield, so a sudden loss has a visible cause.
-	for shot in projectiles:
-		if shot.kind != "doom" or Rect2(Vector2.ZERO, arena).has_point(shot.position):
-			continue
-		var edge := shot.position.clamp(Vector2(28, 28), arena - Vector2(28, 32))
-		var direction: Vector2 = (ship.position - edge).normalized()
-		var side := direction.orthogonal()
-		draw_colored_polygon(PackedVector2Array([edge + direction * 16, edge - direction * 8 + side * 8, edge - direction * 8 - side * 8]), Color("c7a0ff"))
-		draw_circle(edge, 23 + sin(visual_time * 8.0)*3.0, Color(0.72,0.45,1.0,0.12))
-	for particle in particles:
-		var tint: Color = particle.tint
-		tint.a = particle.life / particle.duration
-		if particle.kind == "rock":
-			draw_circle(particle.position, particle.radius, tint)
-		elif particle.kind == "armor":
-			var direction := Vector2.from_angle(particle.spin * (particle.duration - particle.life))
-			var side := direction.orthogonal()
-			draw_colored_polygon(PackedVector2Array([particle.position + direction * particle.radius * 1.8, particle.position - direction * particle.radius + side * particle.radius, particle.position - direction * particle.radius - side * particle.radius]), tint)
-		else:
-			draw_circle(particle.position,particle.radius*2.5,Color(tint,tint.a*0.13))
-			draw_circle(particle.position,particle.radius,tint)
 
 ## No invisible HUD band: targets under the safe-area score are still playable.
 func playfield_top() -> float:
@@ -1560,7 +2262,14 @@ func resolve_core_projectile(shot: Node2D, hit: Dictionary) -> void:
 ## Sort sweeps by the first visible surface, not target centers: the near face
 ## of a large edge asteroid must win over a smaller alien farther down the ray.
 func target_radius(actor: Node2D,kind: String) -> float:
-	return actor.hit_radius() if kind == "boss" else (actor.radius if kind == "rock" else Enemy.HIT_RADIUS)
+	return actor.hit_radius() if kind == "boss" else (actor.collision_radius() if kind == "rock" else Enemy.HIT_RADIUS)
+
+## A capital ship's exposed reactor is distinct from its large armor anchor.
+## All weapon collision and targeting share this position.
+func target_position(actor: Node2D,kind: String) -> Vector2:
+	if kind=="boss":
+		return actor.damage_position() if actor.has_method("damage_position") else actor.body_position
+	return actor.position
 
 func shot_entry_distance(shot: Node2D,at: Vector2,radius: float) -> float:
 	var segments: Array[Vector2]=shot.motion_segments
@@ -1602,3 +2311,28 @@ func zap_alien(enemy: Node2D, contact: Vector2 = Vector2.INF) -> void:
 	impact_visual.play_zap(rim,enemy.position)
 	shield_visual.hit_ripple(rim)
 	destroy_enemy(enemy)
+
+## Hard-profile bosses receive bounded ordinary reinforcements in their firing
+## windows. Newcomers are not shield guards and stop arriving after boss death.
+func update_boss_reinforcements(delta: float) -> void:
+	if tutorial.active or run_difficulty not in ["hard","extreme"] or not is_instance_valid(boss): return
+	if missions.active and (missions.completing or missions.escaped): return
+	if boss.phase != "firefight" or gravity_is_active() or electron_beam.stunned(boss): return
+	boss_reinforcement_timer = maxf(0.0,boss_reinforcement_timer-delta)
+	if boss_reinforcement_timer>0.0: return
+	var cap := 6 if run_difficulty=="extreme" else 4
+	var live: int = enemies.filter(func(enemy): return not enemy.shield_guard).size()
+	var count := mini(mini(3 if run_difficulty=="extreme" else 2,cap-live),MAX_ENEMIES-enemies.size())
+	if count<=0: return
+	boss_reinforcement_timer = 5.0 if run_difficulty=="extreme" else 7.5
+	var members: Array = []
+	var sector := boss_playfield()
+	var flies_in_line := count >= 2 and rng.randf() < 0.5
+	for index in range(count):
+		var at := Vector2(sector.position.x + sector.size.x*float(index+1)/float(count+1),-65.0-index*68.0)
+		var hull := Enemy.FORMATION_LEAD_VARIANT if flies_in_line and index == 0 else -1
+		var alien := spawn_enemy(at,Vector2(rng.randf_range(-16.0,16.0),rng.randf_range(110.0,145.0)),false,Vector2.INF,hull)
+		alien.can_shoot = index==0 or rng.randf()<alien_shooter_chance()
+		alien.set_meta("boss_reinforcement",true)
+		members.append(alien)
+	if flies_in_line: formations.create(members, sector)

@@ -2,8 +2,11 @@ extends Button
 ## A decorative circular control. Interface owns raw pointer routing; this node
 ## deliberately ignores GUI hit testing so a steering finger can cross it.
 const Glass = preload("res://shaders/glass_button.gdshader")
+const Deck = preload("res://scripts/ui_theme.gd")
 var action := "gravity"
 var count := ""
+var empty := false
+var light_mode := false
 var available := false
 var selected := false
 var progress := 0.0
@@ -36,6 +39,7 @@ func present(stock: String, enabled: bool, active: bool, amount: float, visual_c
 	clock = visual_clock
 	if surface:
 		lens.size = size
+		surface.set_shader_parameter("light_mode",1.0 if light_mode else 0.0)
 		surface.set_shader_parameter("visual_time", clock)
 		surface.set_shader_parameter("available", 1.0 if available else 0.0)
 		surface.set_shader_parameter("selected", 1.0 if selected else 0.0)
@@ -46,9 +50,10 @@ func present(stock: String, enabled: bool, active: bool, amount: float, visual_c
 ## conveys readiness; a small count and rim fill carry the necessary inventory.
 func _draw() -> void:
 	var center := size * 0.5
-	var ink := Color(0.78, 0.93, 1.0, 1.0 if available else 0.43)
+	var ink := Color(0.76, 0.89, 0.92, 1.0 if available else 0.32)
 	if selected:
 		ink = Color("d8efff")
+	if light_mode: ink = Color(0.04,0.16,0.28,1.0 if available else 0.43)
 	draw_set_transform(center, 0.0, Vector2.ONE)
 	match action:
 		"pause":
@@ -70,8 +75,11 @@ func _draw() -> void:
 				draw_colored_polygon(PackedVector2Array([Vector2(x, y-12), Vector2(x+3, y-6), Vector2(x+3, y+7), Vector2(x-3, y+7), Vector2(x-3, y-6)]), ink)
 		"electron":
 			draw_colored_polygon(PackedVector2Array([Vector2(4,-18),Vector2(-10,-1),Vector2(-2,0),Vector2(-7,12),Vector2(11,-5),Vector2(2,-5)]), ink)
-	if not count.is_empty():
-		var font := ThemeDB.fallback_font
-		var width := font.get_string_size(count, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
-		draw_string(font, Vector2(-width * 0.5, 23), count, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, ink)
+	if empty:
+		draw_line(Vector2(-4,17),Vector2(4,17),(Color("006bb5") if light_mode else Color("a5f5ff")),2.4,true)
+		draw_line(Vector2(0,13),Vector2(0,21),(Color("006bb5") if light_mode else Color("a5f5ff")),2.4,true)
+	elif not count.is_empty():
+		var font := Deck.DISPLAY
+		var width := font.get_string_size(count, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+		draw_string(font, Vector2(-width * 0.5, 24), count, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, ink)
 	draw_set_transform(Vector2.ZERO)

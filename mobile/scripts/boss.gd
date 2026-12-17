@@ -5,10 +5,12 @@ const HIT_RADIUS := 110.0
 ## Protect the complete visible hull, not merely its smaller damage collider.
 const GRAVITY_HULL_RADIUS := 140.0
 const Artwork = preload("res://scripts/boss_artwork.gd")
+const ForgeCore = preload("res://scripts/boss_core.gd")
 const WARNING_SECONDS := 1.25
 const ACTIVE_SECONDS := 4.0
 const FIREFIGHT_MIN_SECONDS := 5.0
 const FIREFIGHT_MAX_SECONDS := 9.0
+const CORE_EXPOSURE_SECONDS := 2.4
 const TAP_NEUTRALISE_SECONDS := 0.22
 const EDGE_COLLISION_DISTANCE := 26.0
 const RIFT_CANNON_SPEED := 1225.0
@@ -35,11 +37,12 @@ var cannon_position := Vector2.ZERO
 var cannon_previous_position := Vector2.ZERO
 var cannon_velocity := Vector2.ZERO
 var tap_flash := 0.0
-var hit_flash := 0.0
+var core_exposure := 0.0
 var animation_time := 0.0
 var lingering := false
 ## Detached attacks skip boss-body rendering and free themselves when their phase ends.
 var well_duration := ACTIVE_SECONDS
+var lifetime_initialized := false
 ## Normal force lasts four seconds; the death-created well overrides this to eight.
 var well_scale := 1.0
 var proximity_multiplier := 1.0
@@ -55,6 +58,8 @@ var hole_color := Color("a45cff")
 var pressure_front_radius := 0.0
 var collapse_snapshot := false
 var artwork: Node2D
+var remnant: Node2D
+var core_indicator: Node2D
 
 ## Godot calls this once after the node joins the scene; initialize child nodes and cached resources here.
 func _ready() -> void:
@@ -64,6 +69,15 @@ func _ready() -> void:
 		artwork = Artwork.new()
 		artwork.kind = kind
 		add_child(artwork)
+		if not collapse_snapshot and kind in ["black", "white", "asteroid"]:
+			core_indicator = Node2D.new()
+			core_indicator.z_index = 2
+			core_indicator.draw.connect(draw_exposed_core)
+			add_child(core_indicator)
+		refresh_artwork()
+	elif kind == "asteroid":
+		remnant = ForgeCore.new()
+		add_child(remnant)
 		refresh_artwork()
 	if lingering or collapse_snapshot:
 		return
@@ -74,13 +88,15 @@ func _ready() -> void:
 func step(delta: float) -> void:
 	if health <= 0 or game.state != game.State.PLAYING:
 		return
+	ensure_capture_duration()
 	animation_time += delta
+	core_exposure = maxf(core_exposure - delta, 0.0)
 	if not game.gravity_fields.lifetime_frozen(self):
 		phase_time += delta
 	tap_flash = maxf(0.0, tap_flash - delta)
-	hit_flash = maxf(0.0, hit_flash - delta)
 	if not lingering:
-		var patrol := Vector2(game.arena.x * 0.5 + sin(animation_time * 0.63) * 80, game.top_inset + 250)
+		var sector: Rect2 = game.boss_playfield()
+		var patrol := Vector2(sector.get_center().x + sin(animation_time * 0.63) * 80, game.top_inset + 250)
 		update_player_well_dodge(delta,patrol)
 		body_position = patrol+dodge_offset
 	if phase == "arrival":
@@ -94,7 +110,7 @@ func step(delta: float) -> void:
 			begin_special()
 		elif shot_timer <= 0:
 			fire_volley()
-			shot_timer += 1.35 / game.difficulty_scale()
+			shot_timer += clampf(4.5 * game.alien_shot_interval_scale(), 1.65, 7.0)
 	elif phase == "warning":
 		if cannon_active:
 			cannon_previous_position = cannon_position
@@ -244,18 +260,26 @@ func fire_volley() -> void:
 
 ## Finish a special and schedule another firefight. Detached attacks free themselves instead of restarting.
 func return_to_firefight(release_force: Vector2 = Vector2.INF) -> void:
+	var completed_attack := phase in ["active", "clearing"]
 	if phase == "active" and kind in ["black", "white"]:
 		var departing_force: Vector2 = game.gravity_fields.net_force_for(game.ship) if release_force == Vector2.INF else release_force
 		game.gravity_fields.add_exit(well_position, kind, well_scale)
 		game.request_cruise_return(departing_force)
 	if lingering:
 		if kind == "asteroid":
-			game.burst(body_position + Vector2(0, 42), Color("ffb86a"), 18)
+			var explosion := preload("res://scripts/core_explosion.gd").new()
+			explosion.game = game
+			explosion.position = body_position+Vector2(0,42)
+			explosion.core = remnant
+			game.gravity_fields.add_child(explosion)
+			game.gravity_fields.collapses.append(explosion)
 		game.lingering_wells.erase(self)
 		queue_free()
 		return
 	phase = "firefight"
 	phase_time = 0.0
+	if completed_attack:
+		expose_core()
 	cooldown = game.rng.randf_range(FIREFIGHT_MIN_SECONDS, FIREFIGHT_MAX_SECONDS)
 	shot_timer = 0.8
 	neutralise_time = 0.0
@@ -264,6 +288,7 @@ func return_to_firefight(release_force: Vector2 = Vector2.INF) -> void:
 
 ## Enter the telegraph phase and launch a rift cannon or prepare a finite summoned barrage.
 func begin_special() -> void:
+	core_exposure = 0.0
 	phase = "warning"
 	phase_time = 0.0
 	neutralise_time = 0.0
@@ -272,6 +297,7 @@ func begin_special() -> void:
 		well_scale = 1.0 + 0.7 * (1.0 - exp(-float(game.bosses_defeated) / 30.0))
 		position_gravity_hole()
 		launch_rift_cannon()
+		game.sound.play_effect("rift_warning")
 	else:
 		cannon_active = false
 	queue_redraw()
@@ -286,6 +312,9 @@ func activate_special(intercepted: bool = false) -> void:
 	cannon_active = false
 	phase = "active"
 	phase_time = 0.0
+	lifetime_initialized = false
+	if not lingering: well_duration = ACTIVE_SECONDS
+	ensure_capture_duration()
 	pressure_front_radius = 31.0 * well_scale
 	neutralise_time = 0.0
 	asteroid_timer = 0.0
@@ -298,6 +327,23 @@ func activate_special(intercepted: bool = false) -> void:
 		for shot in game.projectiles.duplicate():
 			if shot.hostile:
 				game.remove_projectile(shot)
+
+## Choose a finite lifetime once when the field opens. Integrate its slowest
+## unresisted approach speed so even a distant ship reaches the horizon with
+## time to spare. Resistance spends this budget; it never extends the timer.
+func ensure_capture_duration() -> void:
+	if kind != "black" or phase != "active" or lifetime_initialized: return
+	lifetime_initialized = true
+	var distance: float = well_position.distance_to(game.ship.position)
+	var far_allowance := 3.0 if distance >= game.arena.y*0.5 else 0.0
+	var horizon: float = game.gravity_fields.core_radius(self)-2.0
+	var travel := 0.0
+	while distance > horizon:
+		var portion := minf(8.0,distance-horizon)
+		var speed := 66.0*maxf(proximity_multiplier,0.1)*clampf(220.0/maxf(distance,80.0),0.35,1.8)
+		travel += portion/minf(speed,180.0)
+		distance -= portion
+	well_duration = maxf(well_duration,travel*1.12+1.0)+far_allowance
 
 ## Spawn the fast visual cannon at the boss muzzle and aim it at the chosen fixed well location.
 func launch_rift_cannon() -> void:
@@ -316,13 +362,14 @@ func summon_asteroid() -> void:
 	var choice: Dictionary = ASTEROID_SIZES[game.rng.randi_range(0, ASTEROID_SIZES.size() - 1)]
 	var radius: float = choice.radius
 	var side: int = game.rng.randi_range(0, 2)
+	var sector: Rect2 = game.boss_playfield()
 	var start := Vector2.ZERO
 	if side == 0:
-		start = Vector2(game.rng.randf_range(radius, game.arena.x - radius), -radius - 18.0)
+		start = Vector2(game.rng.randf_range(sector.position.x + radius, sector.end.x - radius), -radius - 18.0)
 	elif side == 1:
-		start = Vector2(-radius - 18.0, game.rng.randf_range(game.top_inset + 145.0, game.arena.y - 260.0))
+		start = Vector2(sector.position.x - radius - 18.0, game.rng.randf_range(game.top_inset + 145.0, game.arena.y - 260.0))
 	else:
-		start = Vector2(game.arena.x + radius + 18.0, game.rng.randf_range(game.top_inset + 145.0, game.arena.y - 260.0))
+		start = Vector2(sector.end.x + radius + 18.0, game.rng.randf_range(game.top_inset + 145.0, game.arena.y - 260.0))
 	var aim_offset := Vector2(game.rng.randf_range(-65, 65), 0)
 	var velocity: Vector2 = Vector2.DOWN * game.rng.randf_range(225, 305)
 	game.spawn_asteroid(start, velocity, radius, 0, body_position + Vector2(0, 42), aim_offset)
@@ -330,8 +377,9 @@ func summon_asteroid() -> void:
 
 ## Choose a lower-middle landing region, maximizing clearance if the random point is too close to the ship.
 func position_gravity_hole() -> void:
-	# Fixed lower-middle arena region, never a ship-relative target.
-	var region := Rect2(game.arena * Vector2(0.28, 0.57), game.arena * Vector2(0.44, 0.13))
+	# Land inside the encounter's lower-middle region.
+	var sector: Rect2 = game.boss_playfield()
+	var region := Rect2(sector.position + sector.size * Vector2(0.28, 0.57), sector.size * Vector2(0.44, 0.13))
 	var candidate := Vector2(game.rng.randf_range(region.position.x, region.end.x), game.rng.randf_range(region.position.y, region.end.y))
 	if candidate.distance_to(game.ship.position) < gravity_spawn_clearance():
 		# The farthest corner maximizes reaction room even after prior drift.
@@ -349,8 +397,9 @@ func gravity_spawn_clearance() -> float:
 ## Check the ship's collision margin against all four screen boundaries for white-hole defeat.
 func touches_screen_edge() -> bool:
 	var at: Vector2 = game.ship.position
-	return at.x <= EDGE_COLLISION_DISTANCE or at.x >= game.arena.x - EDGE_COLLISION_DISTANCE \
-		or at.y <= EDGE_COLLISION_DISTANCE or at.y >= game.arena.y - EDGE_COLLISION_DISTANCE
+	var bounds: Rect2 = game.physical_playfield()
+	return at.x <= bounds.position.x + EDGE_COLLISION_DISTANCE or at.x >= bounds.end.x - EDGE_COLLISION_DISTANCE \
+		or at.y <= bounds.position.y + EDGE_COLLISION_DISTANCE or at.y >= bounds.end.y - EDGE_COLLISION_DISTANCE
 
 ## Return a normalized on/off meter value; tapping cancels force completely rather than weakening it.
 func neutralisation() -> float:
@@ -369,11 +418,28 @@ func take_hit(amount: int = 1) -> void:
 	# Called only by a friendly projectile collision in the game controller.
 	if health <= 0 or game.state != game.State.PLAYING:
 		return
-	health = maxf(0.0, health - maxi(amount, 0))
-	hit_flash = 0.07
+	var damage := maxi(amount, 0) * (2 if core_is_exposed() else 1)
+	health = maxf(0.0, health - damage)
 	if health == 0:
 		visible = false
 		game.defeat_boss(self)
+
+func expose_core() -> void:
+	if not lingering and phase in ["firefight", "active", "clearing"]:
+		core_exposure = CORE_EXPOSURE_SECONDS
+
+func core_is_exposed() -> bool:
+	return core_exposure > 0.0 and not game.boss_is_shielded()
+
+func draw_exposed_core() -> void:
+	if not core_is_exposed():
+		return
+	var opacity := smoothstep(0.0, 0.38, core_exposure)
+	var radius := 49.0 + 2.0 * sin(animation_time * 8.0)
+	for i in range(4):
+		var angle := (float(i) + 0.5) * PI * 0.5
+		core_indicator.draw_arc(Vector2.ZERO, radius, angle - 0.28, angle + 0.28, 12, Color(0.12, 0.09, 0.05, opacity), 5.5, true)
+		core_indicator.draw_arc(Vector2.ZERO, radius, angle - 0.28, angle + 0.28, 12, Color(1.0, 0.91, 0.71, opacity), 2.2, true)
 
 ## Report whether this active gravity attack replaces horizontal dragging with tap-to-neutralise input.
 func holds_steering() -> bool:
@@ -396,10 +462,20 @@ func guard_orbit_radii() -> Vector2:
 ## Artwork has local coordinates; wells and cannon trajectories stay in world
 ## coordinates. Never scale the Boss node itself to enlarge only its hull.
 func refresh_artwork(delta: float = 0.0) -> void:
+	if is_instance_valid(remnant):
+		remnant.position = body_position + Vector2(0, 42)
+		remnant.refresh(animation_time, phase == "active")
 	if not is_instance_valid(artwork):
 		return
 	artwork.position = Vector2.ZERO if collapse_snapshot else body_position
-	artwork.refresh(animation_time, health / maxf(1.0, max_health), hit_flash, phase == "warning", delta)
+	artwork.refresh(animation_time, health / maxf(1.0, max_health), phase == "warning", delta)
+	if is_instance_valid(core_indicator):
+		core_indicator.position = body_position
+		var showing := core_is_exposed()
+		if showing or core_indicator.visible:
+			core_indicator.visible = showing
+			if showing:
+				core_indicator.queue_redraw()
 
 ## Submit only attack effects here; the textured 2D hull is a reusable child.
 func _draw() -> void:
@@ -407,7 +483,6 @@ func _draw() -> void:
 	if collapse_snapshot:
 		return
 	if lingering and kind == "asteroid":
-		draw_tractor_remnant()
 		return
 	if phase not in ["warning", "active"] or kind not in ["black", "white"]:
 		return
@@ -439,17 +514,3 @@ func draw_rift_cannon(tint: Color) -> void:
 		draw_circle(base + wave, 3.8 * (1.0 - t) + 0.5, Color(tint.lightened(0.55), (1.0 - t) * 0.4))
 	draw_circle(cannon_position, 9.5, Color("f5ffff") if kind == "white" else Color("f0e5ff"))
 	draw_circle(cannon_position, 17.0, Color(tint, 0.25))
-
-## The destroyed asteroid forge leaves a broken, still-powered tractor core. Its
-## position is the original tether origin, and its lifetime is the attack's own.
-func draw_tractor_remnant() -> void:
-	var at := body_position + Vector2(0, 42)
-	var tint := Color("ffb86a")
-	draw_circle(at, 46, Color(tint, 0.06))
-	for i in range(5):
-		var angle := i * TAU / 5.0 + sin(animation_time) * 0.08
-		var offset := Vector2.from_angle(angle) * 25.0
-		draw_colored_polygon(PackedVector2Array([at + offset, at + offset * 1.5 + Vector2(9, 4), at + offset * 1.4 - Vector2(4, 8)]), tint.darkened(0.5))
-		draw_circle(at + offset, 7, Color(tint, 0.22))
-	draw_circle(at, 11 + sin(animation_time * 17) * 2, tint)
-	draw_circle(at, 5, Color.WHITE)

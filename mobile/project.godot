@@ -2,10 +2,22 @@
 config_version=5
 
 [application]
-config/name="Alien Invasion — First Contact"
+config/name="Space Warp"
+; Preserve the existing desktop record location while mobile keeps its app sandbox.
+config/use_custom_user_dir=true
+config/custom_user_dir_name="Godot/app_userdata/Alien Invasion — First Contact"
+config/custom_user_dir_name.linuxbsd="godot/app_userdata/Alien Invasion — First Contact"
 run/main_scene="res://main.tscn"
+run/max_fps=0
 config/features=PackedStringArray("4.7", "GL Compatibility")
-config/icon="res://icon.svg"
+config/icon="res://assets/branding/space-warp-icon.png"
+boot_splash/bg_color=Color(0, 0, 0, 1)
+boot_splash/show_image=false
+boot_splash/show_image.android=true
+boot_splash/image.android="res://assets/branding/mattit-studio-android-boot.png"
+boot_splash/stretch_mode.android=1
+boot_splash/fullsize=true
+boot_splash/use_filter=true
 
 [display]
 ; Logical portrait resolution. Godot stretches the canvas; game.gd handles phone safe areas.
@@ -16,6 +28,9 @@ window/size/window_height_override=800
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=1
+; Let the display and device performance set rendering cadence (including ProMotion).
+window/ios/allow_high_refresh_rate=true
+window/vsync/vsync_mode=1
 
 [input_devices]
 pointing/emulate_touch_from_mouse=false

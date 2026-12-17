@@ -16,6 +16,9 @@ func upgrade() -> void:
 	if level == 3:
 		level = 4 # Laser is a timed pickup, never a permanent rung.
 
+static func downgraded_level(current: int) -> int:
+	return 2 if current >= 3 else maxi(0, current - 1)
+
 ## Emit the selected weapon pattern and return its cooldown in seconds. Laser ownership stays with game.update_laser.
 func fire(game: Node2D) -> float:
 	var ship := game.get("ship") as Node2D
@@ -34,16 +37,15 @@ func fire(game: Node2D) -> float:
 			spawn_shot(game, ship.muzzle_position(level, 1), Vector2(0.0, -850.0))
 		2:
 			spawn_shot(game, muzzle, Vector2(0.0, -850.0))
-			spawn_shot(game, ship.muzzle_position(level, -1), Vector2(-110.0, -880.0).normalized() * 850.0)
-			spawn_shot(game, ship.muzzle_position(level, 1), Vector2(110.0, -880.0).normalized() * 850.0)
+			spawn_shot(game, ship.muzzle_position(level, -1), Vector2(0.0, -850.0))
+			spawn_shot(game, ship.muzzle_position(level, 1), Vector2(0.0, -850.0))
 		3:
 			game.update_laser(0.0)
 			return 0.17
 		4:
 			# Stronger plasma keeps the same three guns, cadence and 850 speed.
 			for lane in [-1, 0, 1]:
-				var direction := Vector2(float(lane) * 110.0, -880.0).normalized()
-				var plasma = spawn_shot(game, ship.muzzle_position(level, lane), direction * 850.0)
+				var plasma = spawn_shot(game, ship.muzzle_position(level, lane), Vector2(0.0, -850.0))
 				plasma.kind = "plasma"
 				plasma.damage = 2
 	var sound := game.get("sound") as Node

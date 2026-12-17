@@ -78,9 +78,10 @@ func run() -> void:
 	game.combat.shield_time = 0.0
 	add_well("black",Vector2(225,500))
 	game.combat.press(91,game.ship.position)
+	game.combat.advance_tap_ripples(0.18)
 	var black := await capture("04-black-hole-tap")
 	check(black.get_pixel(225,500).r < 0.02 and black.get_pixel(225,500).b < 0.02,"black event horizon remains opaque over background and stars")
-	check(not game.shield_visual.player_surface.visible and game.combat.gravity_touch_active(),"tap uses only the held warp, separate from the collected hex shield")
+	check(not game.shield_visual.player_surface.visible and game.space_folds.tap_ripple_count==1,"tap emits one expanding wave, separate from the collected hex shield")
 	game.combat.release(91,game.ship.position)
 	game.start_run()
 	game.visual_time = 22.0

@@ -54,20 +54,21 @@ func run() -> void:
 	fresh()
 	var controls: Array = game.interface.special_buttons()
 	check(controls.size() == 4, "four special weapons have dedicated controls")
+	var hull_bottom: float = game.cruise_position().y + game.Ship.Artwork.size_for(3).y * 0.5
 	for button in controls:
-		check(button.size.x == button.size.y and button.position.x > game.arena.x * 0.8 and button.position.y < game.cruise_position().y, "glass controls are circular and above the right flight lane")
+		check(button.size.x == button.size.y and button.position.y > hull_bottom and button.get_rect().end.y < game.view_size.y - game.bottom_inset, "glass controls are circular and between the flight lane and safe-area boundary")
 		check(button.mouse_filter == Control.MOUSE_FILTER_IGNORE and button.text.is_empty(), "icons have no native GUI hit region to steal steering")
 	game.combat.laser_stock = 3
 	game.combat.electron_stock = 2
 	game.combat.gravity_charge = 50.0
-	await touch(0, game.ship.position, true)
+	await touch(0, game.world_to_screen(game.ship.position), true)
 	for button in controls:
 		await drag(0, button.get_global_rect().get_center())
 		check(game.combat.finger == 0 and game.combat.firing(), "steering and firing survive dragging over a special control")
 	check(game.combat.laser_stock == 3 and game.combat.electron_stock == 2 and not game.combat.gravity_armed, "crossing icons never deploys a special weapon")
 	await touch(0, controls[0].get_global_rect().get_center(), false)
 	check(game.combat.finger == -1 and not game.combat.firing(), "lifting over a control releases the original steering gesture")
-	# The lower corner is inside the flight lane but outside the circular lens.
+	# The lower corner is within the steering touch region but outside the lens.
 	var corner: Vector2 = controls[0].global_position + Vector2(2, controls[0].size.y-2)
 	await touch(0, corner, true)
 	check(game.combat.finger == 0 and game.interface.special_touches.is_empty(), "transparent corners remain usable for ship control")
@@ -83,7 +84,7 @@ func run() -> void:
 	await touch(1, Vector2(270, 810), false)
 	check(game.combat.finger == -1 and game.combat.laser_stock == 2, "dragging off a button neither spends stock nor becomes steering")
 	fresh()
-	game.spawn_enemy(Vector2(240, game.playfield_top()+25), Vector2.ZERO)
+	game.spawn_enemy(game.screen_to_world(Vector2(240, game.playfield_top()+25)), Vector2.ZERO)
 	var enemy: Node2D = game.enemies.back()
 	game.combat.press(1, enemy.position)
 	game.combat.release(1, enemy.position)
@@ -103,7 +104,16 @@ func run() -> void:
 	game.boss.well_position = Vector2(270, 520)
 	check(not game.combat.activate_electron() and game.combat.electron_stock == 9, "forced gravity tapping blocks electron launch without spending inventory")
 	fresh()
-	check(game.combat.electron_stock == 0, "new runs reset electron inventory")
+	check(game.combat.electron_stock == 10, "new infinite runs replenish ten electron shots")
+	for id in range(game.missions.MISSIONS.size()):
+		game.combat.electron_stock = 0
+		game.missions.begin(id)
+		check(game.combat.electron_stock == 10, "level %d starts with ten electron shots" % (id+1))
+	game.tutorial.begin()
+	check(game.combat.electron_stock == 0, "tutorial equipment stays staged for its lessons")
+	game.tutorial.active = false
+	game.tutorial.hide()
+	fresh()
 	var capture := OS.get_environment("ALIEN_GLASS_CAPTURE")
 	if not capture.is_empty():
 		game.combat.shield_time = 10.0

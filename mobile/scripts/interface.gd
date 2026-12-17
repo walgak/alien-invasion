@@ -1,12 +1,17 @@
 extends Control
 ## Menus use native GUI controls; flight buttons are circular glass surfaces
 ## routed explicitly so no control can steal an established steering gesture.
+var objective_label := Label.new()
+var hint_label := Label.new()
+var frontend: Control
+const Frontend = preload("res://scripts/frontend.gd")
 const GlassButton = preload("res://scripts/glass_button.gd")
+const Deck = preload("res://scripts/ui_theme.gd")
 
-const INK := Color("e8f0f5")
-const MUTED := Color("94a7bc")
-const MINT := Color("64edcf")
-const BOSS_NAMES := {"black": "BLACK HOLE", "white": "WHITE HOLE", "asteroid": "ASTEROID FORGE"}
+const INK := Color("e4f2f7")
+const MUTED := Color("8297a8")
+const MINT := Color("8ad9e5")
+const BOSS_NAMES := {"black": "BLACK HOLE", "white": "WHITE HOLE", "asteroid": "ASTEROID FORGE", "comet": "COMET FORGE", "colossus": "LEVIATHAN · CAPITAL SHIP"}
 var game: Node2D
 var primary: Button
 var secondary: Button
@@ -28,7 +33,8 @@ var special_touch_msec := -1000
 ## Godot calls this once after the node joins the scene; initialize child nodes and cached resources here.
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	font = ThemeDB.fallback_font
+	theme = Deck.make()
+	font = Deck.DISPLAY
 	primary = make_button(true)
 	primary.pressed.connect(func():
 		if game.state == game.State.PAUSED:
@@ -60,6 +66,26 @@ func _ready() -> void:
 	laser_use_button = make_special_button("laser")
 	cannon_button = make_special_button("cannon")
 	electron_button = make_special_button("electron")
+	frontend = Frontend.new()
+	frontend.game = game
+	add_child(frontend)
+	objective_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	objective_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	objective_label.add_theme_font_size_override("font_size",15)
+	objective_label.add_theme_color_override("font_color",MINT)
+	objective_label.add_theme_color_override("font_outline_color",Color(0.015,0.03,0.045,0.75))
+	objective_label.add_theme_constant_override("outline_size",3)
+	add_child(objective_label)
+	hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_label.add_theme_font_size_override("font_size",16)
+	hint_label.add_theme_color_override("font_color",Color("d5eafa"))
+	hint_label.add_theme_color_override("font_outline_color",Color(0.01,0.025,0.06,0.95))
+	hint_label.add_theme_constant_override("outline_size",5)
+	add_child(hint_label)
 
 ## Raw pointer routing is shared by desktop and phone. These Button subclasses
 ## have no native GUI interaction, which is what prevents movement stutter.
@@ -70,6 +96,7 @@ func make_special_button(action: String) -> Button:
 	return button
 
 func activate_special(action: String) -> void:
+	if game.tutorial.active and game.tutorial.waiting and action != "pause": return
 	if game.state != game.State.PLAYING or game.death_time > 0.0:
 		return
 	if action == "pause":
@@ -80,6 +107,9 @@ func activate_special(action: String) -> void:
 		game.combat.press(-99, game.ship.position)
 		game.combat.release(-99, game.ship.position)
 		return
+	if empty_supply(action) and not game.tutorial.active:
+		frontend.show_reward(action)
+		return
 	var accepted := false
 	match action:
 		"gravity": accepted = game.combat.arm_gravity()
@@ -89,6 +119,15 @@ func activate_special(action: String) -> void:
 	if accepted:
 		game.combat.weapon_button_feedback(action)
 	refresh_special_buttons()
+
+func empty_supply(action: String) -> bool:
+	var combat = game.combat
+	match action:
+		"gravity": return combat.gravity_charge < combat.GRAVITY_MIN_CHARGE and not combat.gravity_armed and combat.pending_gravity_time < 0.0
+		"laser": return combat.laser_stock <= 0 and combat.laser_time <= 0.0
+		"cannon": return combat.missiles <= 0
+		"electron": return combat.electron_stock <= 0
+	return false
 
 func special_buttons() -> Array:
 	return [gravity_button, laser_use_button, cannon_button, electron_button]
@@ -144,12 +183,23 @@ func route_special_touch(event: InputEvent) -> bool:
 		return true
 	return false
 
-## No nodes are rebuilt as stock changes. The four thumb-reachable lenses sit
-## above the normal flight lane and avoid the phone's lower safe-area inset.
+## Keep messages above the flight corridor and leave the lower safe area clear.
 func _process(_delta: float) -> void:
 	if is_instance_valid(gravity_button):
 		refresh_special_buttons()
+	hint_label.visible = not game.flight_hints.displayed_text().is_empty()
+	if hint_label.visible:
+		hint_label.position = Vector2(28,game.top_inset+83.0)
+		hint_label.size = Vector2(game.view_size.x-56,58)
+		hint_label.text = game.flight_hints.displayed_text()
+		hint_label.modulate.a = game.flight_hints.displayed_opacity()
+	objective_label.visible = game.state == game.State.PLAYING and game.missions.active
+	if objective_label.visible:
+		objective_label.position = Vector2(24,game.top_inset+76)
+		objective_label.size = Vector2(game.view_size.x-48,70)
+		objective_label.text = game.missions.objective()
 
+## A screen-fixed weapon row below the ship leaves the entire steering corridor clear.
 func refresh_special_buttons() -> void:
 	if not is_instance_valid(gravity_button):
 		return
@@ -160,20 +210,24 @@ func refresh_special_buttons() -> void:
 		special_touches.clear()
 		return
 	var combat = game.combat
-	var diameter := 62.0
-	var bottom: float = game.cruise_position().y - 75.0
+	var middle_slot := (SPECIAL_ACTIONS.size() - 1) * 0.5
+	var spacing := minf(92.0, (game.view_size.x - 108.0) / (SPECIAL_ACTIONS.size() - 1))
+	var row_center: Vector2 = Vector2(game.view_size.x * 0.5, game.view_size.y - game.bottom_inset - 64.0)
 	for index in range(SPECIAL_ACTIONS.size()):
 		var button: Button = special_buttons()[index]
+		button.light_mode = game.progress.light_controls()
+		button.empty = empty_supply(SPECIAL_ACTIONS[index])
+		var diameter := 52.0 if button.empty else 68.0
 		button.size = Vector2.ONE * diameter
-		button.position = Vector2(game.arena.x - diameter - 18.0, bottom - index * 70.0 - diameter * 0.5)
+		button.position = row_center + Vector2((middle_slot - index) * spacing,0.0) - button.size * 0.5
 	var blocked: bool = combat.gravity_blocks_control()
 	var charge: float = combat.gravity_charge
-	var gravity_progress: float = charge / combat.GRAVITY_MAX_CHARGE
+	var gravity_progress: float = combat.gravity_reload_progress()
 	if combat.gravity_armed:
 		gravity_progress = combat.gravity_selection_time / combat.GRAVITY_SELECTION_WINDOW
 	elif combat.pending_gravity_time >= 0.0:
 		gravity_progress = 1.0 - combat.pending_gravity_time / combat.GRAVITY_PREPARATION
-	gravity_button.present("%d" % floori(charge), not blocked and charge >= combat.GRAVITY_MIN_CHARGE and combat.pending_gravity_time < 0.0, combat.gravity_armed or combat.pending_gravity_time >= 0.0, gravity_progress, game.visual_time)
+	gravity_button.present(str(combat.gravity_shots()), not blocked and charge >= combat.GRAVITY_MIN_CHARGE and combat.pending_gravity_time < 0.0, combat.gravity_armed or combat.pending_gravity_time >= 0.0, gravity_progress, game.visual_time)
 	laser_use_button.present("%.0fs" % ceilf(combat.laser_time) if combat.laser_time > 0.0 else "%d" % combat.laser_stock, not blocked and (combat.laser_stock > 0 or combat.laser_time > 0.0), combat.laser_active, combat.laser_time / 10.0, game.visual_time)
 	cannon_button.present("%d" % combat.missiles, combat.can_fire_cannon_button(), false, minf(combat.missiles / 5.0, 1.0), game.visual_time)
 	electron_button.present("%d" % combat.electron_stock, not blocked and combat.electron_stock > 0, false, 1.0 if combat.electron_stock > 0 else 0.0, game.visual_time)
@@ -208,53 +262,15 @@ func panel(fill: Color, border: Color) -> StyleBoxFlat:
 func refresh() -> void:
 	if not is_inside_tree():
 		return
-	var w: float = game.arena.x
-	var h: float = game.arena.y
-	var menu: bool = game.state == game.State.MENU
-	var playing: bool = game.state == game.State.PLAYING
-	if game.death_time > 0.0:
-		for button in [primary, secondary, pause_button, sound_button, vibration_button, shake_button, laser_button, distortion_button, gravity_button, laser_use_button, cannon_button, electron_button]:
-			button.visible = false
-		queue_redraw()
-		return
+	for button in [primary,secondary,sound_button,vibration_button,shake_button,laser_button,distortion_button]:
+		button.hide()
 	refresh_special_buttons()
-	primary.visible = not playing
-	secondary.visible = not playing and not menu
-	pause_button.visible = playing
-	sound_button.visible = not playing
-	vibration_button.visible = not playing
-	shake_button.visible = not playing
-	laser_button.visible = not playing
-	distortion_button.visible = not playing
-	primary.text = "Launch endless flight  →" if menu else ("Resume flight  →" if game.state == game.State.PAUSED else "Fly again  →")
-	secondary.text = "Return to title"
-	primary.position = Vector2(40, h - game.bottom_inset - 224) if menu else Vector2(64, h * 0.36 + 215)
-	primary.size = Vector2(w - (80 if menu else 128), 62)
-	secondary.position = primary.position + Vector2(0, 76)
-	secondary.size = primary.size
-	pause_button.position = Vector2(w - 66, game.top_inset - 4.0)
-	pause_button.size = Vector2(48, 48)
-	pause_button.present("", true, false, 0.0, game.visual_time)
-	sound_button.position = Vector2(32, h - game.bottom_inset - 74)
-	sound_button.size = Vector2((w - 76) * 0.5, 46)
-	vibration_button.position = Vector2(w * 0.5 + 6, h - game.bottom_inset - 74)
-	vibration_button.size = sound_button.size
-	vibration_button.text = "VIBRATION  " + ("ON" if game.progress.vibration_enabled else "OFF")
-	sound_button.text = "SOUND  " + ("ON" if game.progress.sound_enabled else "OFF")
-	var third := (w - 80.0) / 3.0
-	shake_button.position = Vector2(32, h - game.bottom_inset - 128)
-	shake_button.size = Vector2(third, 42)
-	laser_button.position = Vector2(40 + third, h - game.bottom_inset - 128)
-	laser_button.size = Vector2(third, 42)
-	distortion_button.position = Vector2(48 + third * 2.0, h - game.bottom_inset - 128)
-	distortion_button.size = Vector2(third, 42)
-	shake_button.text = "SHAKE  " + ("ON" if game.progress.screen_shake_enabled else "OFF")
-	laser_button.text = "LASER  " + ("FULL" if game.progress.laser_brightness > 0.7 else "SOFT")
-	distortion_button.text = "WARP  " + ("FULL" if game.progress.distortion_strength > 0.7 else "SOFT")
-	# Clear focus after a click; keyboard users can still Tab through visible buttons.
-	var focused := get_viewport().gui_get_focus_owner()
-	if focused:
-		focused.release_focus()
+	pause_button.visible = game.state == game.State.PLAYING and game.death_time <= 0.0 and not game.tutorial.active
+	pause_button.position = Vector2(game.view_size.x-66,game.top_inset+8.0)
+	pause_button.size = Vector2(48,48)
+	pause_button.light_mode = game.progress.light_controls()
+	pause_button.present("",true,false,0.0,game.visual_time)
+	if is_instance_valid(frontend): frontend.refresh()
 	queue_redraw()
 
 ## Draw one string at a baseline position using the shared UI font.
@@ -281,7 +297,9 @@ func tracked(value: String, y: float, font_size: int, tracking: float, tint: Col
 ## detect a new best. Equality still shows both until the player beats it.
 func hud_score_lines() -> PackedStringArray:
 	var lines := PackedStringArray(["%06d" % game.score])
-	if game.score <= game.best_at_start:
+	if game.encounter == "practice":
+		lines.append("PRACTICE")
+	elif game.score <= game.best_at_start:
 		lines.append("BEST  %06d" % game.best_at_start)
 	return lines
 
@@ -289,75 +307,63 @@ func hud_score_lines() -> PackedStringArray:
 ## drawing creates a Control, input hitbox or invisible top boundary.
 func draw_score_and_lives(top: float) -> void:
 	var lines := hud_score_lines()
-	var font_size := 22
-	var available: float = game.arena.x - 24.0 - 86.0 - 82.0
-	while font_size > 12 and font.get_string_size(lines[0],HORIZONTAL_ALIGNMENT_LEFT,-1,font_size).x > available:
+	var font_size := 35
+	var available: float = game.view_size.x - 210.0
+	while font_size > 18 and font.get_string_size(lines[0],HORIZONTAL_ALIGNMENT_LEFT,-1,font_size).x > available:
 		font_size -= 1
-	var record_beaten: bool = game.score > game.best_at_start
-	text_at(lines[0],Vector2(24,top+27),font_size,MINT if record_beaten else Color(0.9,0.96,1.0,0.94))
+	var record_beaten: bool = game.encounter != "practice" and game.score > game.best_at_start
+	text_at("SCORE",Vector2(25,top+16),10,Color("869fac"))
+	text_at(lines[0],Vector2(23,top+47),font_size,MINT if record_beaten else INK)
 	if lines.size() > 1:
-		text_at(lines[1],Vector2(24,top+45),11,Color(0.62,0.76,0.86,0.92))
-	var life_x: float = 24.0 + font.get_string_size(lines[0],HORIZONTAL_ALIGNMENT_LEFT,-1,font_size).x + 23.0
+		text_at(lines[1],Vector2(25,top+64),11,Color("7993a3"))
+	var life_x: float = game.view_size.x-164.0
+	text_at("HULL",Vector2(life_x-9.0,top+16),10,Color("869fac"))
 	for index in range(game.MAX_LIVES):
-		draw_hull_life(Vector2(life_x+index*23.0,top+19),index<game.lives)
+		draw_hull_life(Vector2(life_x+index*23.0,top+35),index<game.lives)
+	draw_line(Vector2(25,top+75),Vector2(game.view_size.x-25,top+75),Color(0.41,0.62,0.69,0.18),1,true)
 
-## A filled heart makes remaining lives readable at a glance. Lost slots stay
-## dim so the strict three-life maximum is visible without another number.
+## Three miniature airframes echo the cockpit silhouette and retain empty slots.
 func draw_hull_life(at: Vector2, alive: bool) -> void:
-	var shape := PackedVector2Array([Vector2(0,-3),Vector2(-3,-6),Vector2(-6,-6),Vector2(-8,-3),Vector2(-8,0),Vector2(-6,3),Vector2(0,9),Vector2(6,3),Vector2(8,0),Vector2(8,-3),Vector2(6,-6),Vector2(3,-6)])
+	var shape := PackedVector2Array([Vector2(0,-9),Vector2(3,-1),Vector2(8,5),Vector2(8,8),Vector2(2,5),Vector2(0,8),Vector2(-2,5),Vector2(-8,8),Vector2(-8,5),Vector2(-3,-1)])
 	for index in range(shape.size()): shape[index] += at
-	draw_colored_polygon(shape,Color("89eaff") if alive else Color(0.28,0.40,0.52,0.36))
+	draw_colored_polygon(shape,MINT if alive else Color(0.28,0.40,0.48,0.35))
 	if alive:
-		draw_circle(at+Vector2(-4,-2),1.5,Color(0.86,0.99,1.0,0.9))
+		draw_line(at+Vector2(0,-4),at+Vector2(0,3),Color("e1f5f8"),1,true)
 
 ## Submit this object's visual geometry in local coordinates. Physics and collision rules are handled separately.
 func _draw() -> void:
+	draw_hint_highlight()
 	if not font:
 		return
-	var w: float = game.arena.x
-	var h: float = game.arena.y
+	var h: float = game.view_size.y
 	var top: float = game.top_inset
-	if game.death_time > 0.0:
-		centered("GRAVITY COLLAPSE" if game.death_is_gravity else "SHIP DESTROYED", h * 0.3, 24, Color("ffb18f"))
-		centered(game.loss_reason, h * 0.3 + 30, 13, INK)
-		return
-	if game.state == game.State.MENU:
-		tracked("ENDLESS FLIGHT", top + 28, 12, 3.0, MINT)
-		tracked("ALIEN", top + 142, 58, 9.0, INK)
-		tracked("INVASION", top + 205, 56, 4.0, INK)
-		centered("Keep flying. Make every life count.", top + 250, 17, MUTED)
-		tracked("HIGH SCORE  %06d" % game.progress.best_for("endless"), top + 290, 12, 1.5, MINT)
-		centered("Hold your ship to fire · drag to steer", h - game.bottom_inset - 318, 16, Color("ffc56e"))
-		centered("Tap enemies for cannons · buttons deploy specials", h - game.bottom_inset - 292, 13, MUTED)
-		centered("Alien kills charge gravity · tap to resist a hole", h - game.bottom_inset - 270, 13, MUTED)
-		centered("Lasers save 10 seconds of fire · hull repairs up to 3", h - game.bottom_inset - 248, 13, INK)
-		return
-	# Final boss artwork now communicates damage through scars, flicker and smoke.
+	if game.death_time > 0.0: return
+	if game.state != game.State.PLAYING: return
+	# Final boss artwork now communicates damage through broken armor, sparks and smoke.
 	draw_score_and_lives(top)
+	if game.resume_ready_time > 0.0:
+		centered("Ready", h * 0.45, 28, MINT)
+		return
 	if game.state == game.State.PLAYING:
 		if game.combat.gravity_armed:
 			draw_gravity_target()
 		if game.boss_warning > 0.0:
-			centered("BOSS APPROACHING", top + 202, 25, Color("ffb86a"))
+			centered("LEVIATHAN APPROACHING" if game.pending_boss=="colossus" else "BOSS APPROACHING", top + 202, 25, Color("ffb86a"))
 			centered(BOSS_NAMES.get(game.pending_boss, "UNKNOWN SIGNAL"), top + 231, 13, INK)
+			if game.wing_fraction > 0.0:
+				centered("Stay inside the marked combat area", top + 255, 13, MUTED)
 		elif game.recovery_time > 0.0 and not game.gravity_is_active():
 			centered("BOSS DEFEATED", h * 0.43, 26, MINT)
-			centered("Keep flying. The next sector awaits.", h * 0.43 + 29, 14, MUTED)
+			if game.encounter != "practice":
+				centered("Keep flying. The next sector awaits.", h * 0.43 + 29, 14, MUTED)
 		if game.pickup_notice_time > 0.0:
 			centered(game.pickup_notice, h - game.bottom_inset - 220, 15, Color("ffc56e"))
 		if game.damage_flash > 0.0:
-			draw_rect(Rect2(Vector2.ZERO, size), Color(1, 0.26, 0.22, game.damage_flash * 0.13))
+			if game.progress.reduced_effects:
+				draw_rect(Rect2(Vector2(4,4), size - Vector2(8,8)), Color(1, 0.36, 0.32, game.damage_flash * 0.72), false, 3.0, true)
+			else:
+				draw_rect(Rect2(Vector2.ZERO, size), Color(1, 0.26, 0.22, game.damage_flash * 0.13))
 		return
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.025, 0.04, 0.08, 0.86))
-	var y := h * 0.36
-	var paused: bool = game.state == game.State.PAUSED
-	draw_style_box(panel(Color("101c30"), Color("2b4258")), Rect2(32, y - 58, w - 64, 426))
-	tracked("FLIGHT PAUSED" if paused else "RUN ENDED", y - 17, 11, 2, MINT if paused else Color("ffb18f"))
-	centered("Take a breath." if paused else "One more flight?", y + 32, 32)
-	centered("Your flight will wait for you." if paused else game.loss_reason, y + 66, 13, MUTED)
-	centered("%06d" % game.score, y + 128, 42)
-	centered("%d BOSSES DEFEATED" % game.bosses_defeated, y + 156, 11, MUTED)
-	centered("NEW HIGH SCORE" if not paused and game.score > game.best_at_start else "HIGH SCORE  %06d" % game.progress.best_for("endless"), y + 188, 12, MINT)
 
 ## Retained for older capture tools. Flight feedback now comes from the field,
 ## shield, engine and button states, never an instruction panel over the action.
@@ -373,7 +379,7 @@ func gravity_target_position() -> Vector2:
 	return game.combat.automatic_gravity_target()
 
 func draw_gravity_target() -> void:
-	var at := gravity_target_position()
+	var at: Vector2 = game.world_to_screen(gravity_target_position())
 	var pulse := 0.5 + 0.5 * sin(game.visual_time * 4.0)
 	for layer in range(3, 0, -1):
 		draw_circle(at, 10.0 + layer * (8.0 + pulse * 3.0), Color(0.25, 0.67, 1.0, 0.016 * (4-layer)))
@@ -384,3 +390,21 @@ func draw_gravity_target() -> void:
 		draw_colored_polygon(PackedVector2Array([center-outward*7.0, center+side*7.0+outward*3.0, center+outward, center-side*7.0+outward*3.0]), Color(0.5, 0.85, 1.0, 0.7 + pulse*0.2))
 	draw_circle(at, 2.5, Color("d9f6ff"))
 	text_at("PICK A TARGET", at + Vector2(-46, 60), 11, Color(0.64, 0.84, 1.0, 0.85))
+
+func draw_hint_highlight() -> void:
+	var action: String = game.flight_hints.highlighted_weapon()
+	if action.is_empty(): return
+	var at: Vector2
+	var radius := 0.0
+	if action == "shield":
+		at = game.world_to_screen(game.ship.position)
+		radius = game.combat.shield_radius()+8.0
+	else:
+		var button: Control = special_buttons()[SPECIAL_ACTIONS.find(action)]
+		if not button.visible: return
+		at = button.position+button.size*0.5
+		radius = button.size.x*0.5+7.0
+	var tint := Color(0.35,0.75,1.0,(0.65+0.25*sin(game.visual_time*5.0))*game.flight_hints.opacity())
+	draw_arc(at,radius,0,TAU,64,tint,2.5,true)
+	draw_line(at+Vector2(0,-radius-26),at+Vector2(0,-radius-10),tint,2.5,true)
+	draw_colored_polygon(PackedVector2Array([at+Vector2(-5,-radius-14),at+Vector2(5,-radius-14),at+Vector2(0,-radius-6)]),tint)

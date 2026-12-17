@@ -1,5 +1,5 @@
 extends SceneTree
-## Material-only damage must never alter simulation transforms or hardpoints.
+## Damage presentation preserves the physical pose and attachment alignment.
 const Alien = preload("res://scripts/enemy.gd")
 const Ship = preload("res://scripts/ship.gd")
 var passed := 0
@@ -37,11 +37,12 @@ func run() -> void:
 	var alien: Node2D = aliens[6]
 	var position: Vector2 = alien.position
 	var rotation: float = alien.rotation
-	var muzzle: Vector2 = alien.rear_muzzle_position()
 	var old_count: int = get_node_count()
 	for index in range(180):
 		alien.update_damage_visual(1.0/60.0)
-	check(alien.position == position and alien.rotation == rotation and alien.rear_muzzle_position() == muzzle, "damaged-alien wobble leaves physics and aft cannon unchanged")
+	var port := Alien.Artwork.muzzle_local(alien.next_gun_side,alien.visual_variant)
+	var projected_port: Vector2 = alien.to_global(Alien.Model.project_local(port,alien.visual_bank,alien.visual_pitch,alien.visual_variant))
+	check(alien.position == position and alien.rotation == rotation and alien.muzzle_position().is_equal_approx(projected_port), "damaged-alien wobble preserves the physical pose and gun alignment")
 	check(get_node_count() == old_count, "continuous wreckage/smoke creates no per-frame nodes")
 	check(not aliens[3].damage_visual.cloud.visible and aliens[6].damage_visual.cloud.visible, "first hit chips armor; second hit adds smoke")
 	check(aliens[1].hull_surface.get_shader_parameter("emission_color") == Color("ff754b"), "swarm palette reaches the alien hull material")

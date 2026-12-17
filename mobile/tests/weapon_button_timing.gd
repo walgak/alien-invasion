@@ -77,7 +77,7 @@ func run() -> void:
 	game.combat.step(0.01)
 	check(not game.combat.gravity_armed and game.combat.pending_gravity_time < 0.0 and game.lingering_wells.size() == 1, "automatic launch occurs at three seconds with no extra preparation delay")
 	check(game.combat.pending_gravity_target.is_equal_approx(game.arena * Vector2(0.5, 0.25)), "automatic aim is the middle of the upper half")
-	check(game.combat.gravity_charge == 0.0 and game.combat.finger == 0, "automatic launch spends once while steering continues")
+	check(game.combat.gravity_charge == 20.0 and game.combat.finger == 0, "automatic launch spends one shot while steering continues")
 	game.combat.step(4.0)
 	check(game.lingering_wells.size() == 1, "the targeting timer cannot create a second shot")
 	fresh()
@@ -132,6 +132,9 @@ func run() -> void:
 	await button(1, game.interface.cannon_button)
 	await button(1, game.interface.electron_button)
 	check(feedback.size() == 4, "unavailable attacks never emit a successful activation pulse")
+	check(game.state == game.State.PAUSED and game.interface.frontend.page == "reward", "empty electron supply opens paused resupply")
+	game.interface.frontend.page = "home"
+	game.resume_run()
 	game.spawn_enemy(Vector2(220, 350), Vector2.ZERO)
 	await button(1, game.interface.cannon_button)
 	check(feedback.back() == "cannon" and feedback.size() == 5, "successful cannon volleys have a single tactile click")

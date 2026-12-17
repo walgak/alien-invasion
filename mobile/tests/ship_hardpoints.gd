@@ -53,9 +53,7 @@ func run() -> void:
 			var muzzle: Vector2 = game.ship.muzzle_position(level, pattern.lanes[index])
 			check(shot.position.is_equal_approx(muzzle) and shot.previous_position.is_equal_approx(muzzle), "tier %d shot %d starts at its rotated barrel without a phantom collision sweep" % [level, index])
 			var expected_velocity := Vector2(0, -850)
-			if (level == 2 and index > 0) or level == 4:
-				expected_velocity = Vector2(float(pattern.lanes[index]) * 110, -880).normalized() * 850
-			check(shot.velocity.is_equal_approx(expected_velocity), "tier %d shot %d preserves its flight direction and speed" % [level, index])
+			check(shot.velocity.is_equal_approx(expected_velocity), "tier %d shot %d flies parallel at the original speed" % [level, index])
 		await process_frame
 
 	fresh(3)
@@ -79,12 +77,13 @@ func run() -> void:
 	game.combat.release(2, aim)
 	game.combat.step(game.combat.GRAVITY_PREPARATION)
 	check(game.lingering_wells.size() == 1 and game.lingering_wells[0].cannon_position.is_equal_approx(game.ship.muzzle_position(4, 0, true)), "charged gravity cannon leaves the special hardpoint")
-	check(game.lingering_wells.size() == 1 and game.lingering_wells[0].well_position == aim and game.lingering_wells[0].charge == 2.0, "moving the launch point preserves gravity targeting and charge")
+	check(game.lingering_wells.size() == 1 and game.lingering_wells[0].well_position == aim and game.lingering_wells[0].charge == 1.0 and game.combat.gravity_charge == 10.0, "moving the launch point preserves gravity targeting and the remaining shot")
 	# Alien artwork has two barrels, but alternating their ports must not double
 	# the established one-projectile volley or change either enemy speed tier.
 	for summoned in [false, true]:
 		fresh(0)
 		enemy = game.spawn_enemy(Vector2(210, 400), Vector2.ZERO, summoned)
+		enemy.can_shoot = true
 		enemy.rotation = 0.31
 		var first_port: Vector2 = enemy.muzzle_position()
 		var second_port: Vector2 = enemy.muzzle_position()
@@ -104,9 +103,8 @@ func run() -> void:
 	check(game.projectiles.size() == 1 and game.projectiles[0].position.is_equal_approx(legacy_port), "legacy alien volley uses the same visible gun hardpoint")
 	fresh(0)
 	enemy = game.spawn_enemy(Vector2(210, game.arena.y + game.Enemy.HIT_RADIUS + 1.0), Vector2.ZERO)
-	var rear_port: Vector2 = enemy.rear_muzzle_position()
 	game.update_enemies(0.0)
-	check(game.enemies.is_empty() and game.projectiles.size() == 1 and game.projectiles[0].kind == "doom" and game.projectiles[0].position.is_equal_approx(rear_port) and game.projectiles[0].previous_position.is_equal_approx(rear_port), "escaped alien fires its doom cannon from the rear port at the existing escape boundary")
+	check(game.enemies.is_empty() and game.projectiles.is_empty() and game.run_events.get("alien_escaped",0) == 1, "scout leaves without firing even at the existing bottom escape boundary")
 	# Engine intensity must express the requested distance relationship without
 	# changing the physical pull. Alien and player art have opposite nose axes.
 	fresh(0)

@@ -21,7 +21,7 @@ func advance(delta: float) -> void:
 ## Submit this object's visual geometry in local coordinates. Physics and collision rules are handled separately.
 func _draw() -> void:
 	# A small luminous badge has a distinct silhouette from solid hostile ships.
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE * 0.6)
+	draw_set_transform(Vector2(0,sin(age*2.4+phase)*1.2), 0.0, Vector2.ONE * 0.72)
 	var tint := Color("7cf3b7") if kind == "life" else Color("ffc56e")
 	if kind == "shield":
 		tint = Color("73d5ff")
@@ -31,29 +31,27 @@ func _draw() -> void:
 		tint = Color("9cfaff")
 	elif kind == "missiles":
 		tint = Color("ff9b73")
-	var pulse := 0.5 + 0.5 * sin(age * 4.5)
-	draw_circle(Vector2.ZERO, 29.0 + pulse * 3.0, Color(tint, 0.045))
-	draw_circle(Vector2.ZERO, 23.0, Color(tint, 0.08))
+	var pulse := 0.5 + 0.5 * sin(age * 3.0)
+	var glow = preload("res://scripts/radiance.gd").texture()
+	draw_texture_rect(glow,Rect2(-Vector2.ONE*38,Vector2.ONE*76),false,Color(tint,0.25+pulse*0.08))
 	var diamond := PackedVector2Array([
-		Vector2(0.0, -20.0), Vector2(20.0, 0.0),
-		Vector2(0.0, 20.0), Vector2(-20.0, 0.0), Vector2(0.0, -20.0)
+		Vector2(-10,-21),Vector2(10,-21),Vector2(21,-10),Vector2(21,10),
+		Vector2(10,21),Vector2(-10,21),Vector2(-21,10),Vector2(-21,-10),Vector2(-10,-21)
 	])
-	# Four beveled edges frame a glass face. The soft upper-left reflection stays
-	# outside the icon so a small pickup still reads clearly on the phone.
+	# A machined supply capsule has a dark face, lit alloy bevel, corner seals
+	# and a single identifying color. It stays distinct from hostile ordnance.
 	var inset := diamond.duplicate()
 	for i in range(inset.size()):
-		inset[i] *= 0.81
-	for edge in range(4):
+		inset[i] *= 0.84
+	for edge in range(8):
 		var rim := PackedVector2Array([diamond[edge], diamond[edge + 1], inset[edge + 1], inset[edge]])
-		var lit_edge := edge == 0 or edge == 3
-		draw_colored_polygon(rim, tint.lerp(Color.WHITE, 0.35) if lit_edge else tint.darkened(0.52))
-	draw_polygon(PackedVector2Array([inset[0], inset[1], inset[2], inset[3]]), PackedColorArray([
-		Color("344e67"), Color("13283b"), Color("091322"), Color("243e55")
-	]))
-	draw_polyline(diamond, Color(tint, 0.95), 1.1, true)
-	draw_line(Vector2(-14.5, -2.0), Vector2(-2.0, -14.5), Color(0.88, 0.97, 1.0, 0.58), 1.2, true)
-	draw_arc(Vector2.ZERO, 25.0, age * 1.2, age * 1.2 + 1.1, 16, Color(tint, 0.65), 1.5, true)
-	draw_arc(Vector2.ZERO, 25.0, age * 1.2 + PI, age * 1.2 + PI + 1.1, 16, Color(tint, 0.35), 1.5, true)
+		var lit_edge := edge in [0,6,7]
+		draw_colored_polygon(rim, Color("95b5c5").lerp(tint,0.32) if lit_edge else Color("203343"))
+	draw_colored_polygon(inset,Color("0a1824"))
+	draw_polyline(inset,Color(tint,0.48),1.0,true)
+	draw_line(Vector2(-10,-19),Vector2(9,-19),Color(0.87,0.96,1,0.7),0.8,true)
+	for corner in [-1,1]:
+		draw_line(Vector2(corner*18,-7),Vector2(corner*18,7),Color(tint,0.85),1.6,true)
 	if kind == "electron":
 		draw_colored_polygon(PackedVector2Array([Vector2(3,-14),Vector2(-9,2),Vector2(-1,2),Vector2(-4,14),Vector2(10,-3),Vector2(2,-3)]),tint)
 	elif kind == "missiles":

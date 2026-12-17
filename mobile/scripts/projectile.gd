@@ -1,9 +1,17 @@
 extends Node2D
 
 var velocity := Vector2(0, -850)
-var hostile := false
+var hostile := false:
+	set(value):
+		hostile = value
+		# Incoming fire must stay visible when it crosses the foreground fog.
+		z_index = 4 if hostile else 0
+		refresh_radiance()
 var previous_position := Vector2.ZERO
-var kind := "bullet"
+var kind := "bullet":
+	set(value):
+		kind = value
+		refresh_radiance()
 var continuous := false
 var damage := 1
 var piercing := false
@@ -23,6 +31,28 @@ var motion_segments: Array[Vector2] = []
 var planned_velocity := Vector2.ZERO
 var gravity_wells: Array = []
 const EnergyOptics = preload("res://scripts/energy_optics.gd")
+const Radiance = preload("res://scripts/radiance.gd")
+var glow: Sprite2D
+
+func _ready() -> void:
+	glow = Radiance.sprite()
+	add_child(glow)
+	refresh_radiance()
+
+func glow_color() -> Color:
+	if hostile: return Color("ff8e58")
+	return Color("1461ff") if kind == "plasma" else Color("42bfff")
+
+func refresh_radiance() -> void:
+	if not is_instance_valid(glow): return
+	glow.visible = kind != "laser"
+	glow.modulate = glow_color()
+	var pulse := 0.94+0.06*sin(age*20.0)
+	var size := Vector2(56,96) if kind == "plasma" else Vector2(38,84)
+	if kind == "rocket": size = Vector2(48,64)
+	glow.scale = size/64.0*pulse
+	glow.rotation = velocity.angle()+PI*0.5
+	glow.position = -velocity.normalized()*7.0
 
 ## Set the beam endpoints for rendering and segment collision; game.gd owns continuous exposure timing.
 func setup_laser(from: Vector2, to: Vector2) -> void:
@@ -55,6 +85,7 @@ func advance(delta: float) -> void:
 		else:
 			position=motion_segments.back()
 	# Ordinary plasma also breathes and must point along a gravity-bent velocity.
+	refresh_radiance()
 	queue_redraw()
 
 ## Test the entire traveled segment against a target circle to prevent fast shots tunneling between frames.
@@ -76,114 +107,99 @@ func intersects(center: Vector2, radius: float) -> bool:
 
 ## Submit this object's visual geometry in local coordinates. Physics and collision rules are handled separately.
 func _draw() -> void:
-	if kind == "doom":
-		for layer in range(5, 0, -1):
-			draw_circle(Vector2.ZERO, 11.0 + layer * 2.0, Color(0.63, 0.3, 1.0, 0.065))
-		draw_circle(Vector2.ZERO, 12, Color("03020c"))
-		for fleck in range(9):
-			var angle := float(fleck) * TAU / 9.0 + age * 4.0
-			draw_circle(Vector2.from_angle(angle) * 14.0, 1.4, Color("c59aff"))
-		return
 	if kind == "laser":
 		draw_laser()
 		return
 	if kind == "rocket":
 		draw_rocket()
 		return
-	var tint := Color("ff816f") if hostile else Color("42bfff")
-	var enhanced := kind == "plasma"
 	var forward := velocity.normalized()
-	if forward == Vector2.ZERO:
-		forward = Vector2.UP
+	if forward == Vector2.ZERO: forward = Vector2.UP
 	var side := forward.orthogonal()
-	var pulse := 0.9 + 0.1 * sin(age * 35.0)
-	var length := (17.0 if hostile else 24.0) * pulse
-	var width := (5.8 if enhanced else 3.5) * pulse
-	# Smooth luminous droplets have a hot front, translucent turbulent shoulders
-	# and a fading tail. Vertex colour gives the volume depth without line strokes.
-	for layer in range(3, 0, -1):
-		var breadth := width * (1.0 + float(layer - 1) * 0.7)
-		var curl := sin(age * 31.0 + layer) * width * 0.14
-		var vertices := PackedVector2Array([
-			forward * width * 1.25,
-			forward * width * 0.75 + side * breadth * 0.8,
-			side * breadth,
-			-forward * (length * 0.4) + side * (breadth * 0.6 + curl),
-			-forward * length,
-			-forward * (length * 0.4) - side * (breadth * 0.6 - curl),
-			-side * breadth,
-			forward * width * 0.75 - side * breadth * 0.8
-		])
-		var colors := PackedColorArray()
-		for vertex in vertices:
-			var heat := clampf((vertex.dot(forward) + length) / (length + width), 0.0, 1.0)
-			var color := tint.lerp(Color("effcff"), heat * 0.52 if layer == 1 else 0.0)
-			color.a = (0.2 + heat * 0.8) * (0.93 if layer == 1 else 0.08)
-			colors.append(color)
-		draw_polygon(vertices, colors)
-	for halo in range(3, 0, -1):
-		draw_circle(forward * width * 0.2, width * float(halo) * 0.68, Color(tint, 0.055))
-	draw_circle(forward * width * 0.2 - side * width * 0.13, width * 0.58, Color("effcff"))
+	if hostile:
+		draw_hostile_bolt(forward, side)
+		return
+	var enhanced := kind == "plasma"
+	var tint := Color("1461ff") if enhanced else Color("42bfff")
+	var hot_core := Color("62b0ff") if enhanced else Color("b4eaff")
+	var length := 29.0 if enhanced else 24.0
+	var width := 3.3 if enhanced else 2.0
+	# A compact leading capsule and a long translucent wake imply velocity.
+	# The glow is a separate cached sprite, so the body stays sharply defined.
+	var wake := PackedVector2Array([forward*3.0+side*width, -forward*length+side*0.35, -forward*length-side*0.35, forward*3.0-side*width])
+	draw_polygon(wake,PackedColorArray([Color(tint,0.62),Color(tint,0),Color(tint,0),Color(tint,0.62)]))
+	var body := PackedVector2Array([forward*6.0,forward*3.4+side*width, -forward*6.0+side*width*0.65,-forward*10.0,-forward*6.0-side*width*0.65,forward*3.4-side*width])
+	draw_colored_polygon(body,tint)
+	draw_line(-forward*5.5,forward*3.2,hot_core,1.4 if enhanced else 1.0,true)
+	draw_circle(forward*3.1,width*0.60,hot_core)
 
-## Each bent optical segment carries a filled fluid ribbon with traveling bulges.
-## The short individual polygons stay monotonic even at sharp reflections, which
-## avoids triangulation stalls from one self-intersecting screen-sized polygon.
+## The warm, pointed bolt stays distinct from the player's long blue capsules
+## against both empty space and bright planetary edges.
+func draw_hostile_bolt(forward: Vector2, side: Vector2) -> void:
+	var wake := PackedVector2Array([-forward*20.0, -forward*2.0+side*3.4, forward*3.0, -forward*2.0-side*3.4])
+	draw_polygon(wake, PackedColorArray([Color(1.0,0.36,0.12,0.0), Color(1.0,0.44,0.18,0.55),
+		Color(1.0,0.65,0.34,0.85), Color(1.0,0.44,0.18,0.55)]))
+	var outline := PackedVector2Array([forward*8.8, -forward*1.8+side*4.8, -forward*9.0, -forward*1.8-side*4.8])
+	draw_colored_polygon(outline, Color("391919"))
+	var body := PackedVector2Array([forward*7.0, -forward*1.6+side*3.4, -forward*7.4, -forward*1.6-side*3.4])
+	draw_colored_polygon(body, Color("ff9b5e"))
+	draw_line(-forward*3.0, forward*4.6, Color("fff3db"), 2.0, true)
+
+## Join the short physics segments into continuous line strips. Collinear
+## samples collapse to their endpoints; curved segments and reflections remain
+## exact. A gap starts a new strip so no visual bridge can cross an absorber.
+func laser_lines() -> Array[PackedVector2Array]:
+	var result: Array[PackedVector2Array] = []
+	var points := PackedVector2Array()
+	var segments := beam_segments
+	if segments.is_empty(): segments = [beam_start,position]
+	for index in range(0,segments.size()-1,2):
+		var a: Vector2 = segments[index]-position
+		var b: Vector2 = segments[index+1]-position
+		if a.distance_squared_to(b)<0.000001: continue
+		if points.is_empty() or not points[-1].is_equal_approx(a):
+			if points.size()>1: result.append(points)
+			points = PackedVector2Array([a,b])
+			continue
+		var previous := points[-1]-points[-2]
+		var next := b-a
+		if previous.dot(next)>0.0 and absf(previous.cross(next))<0.00001:
+			points[-1] = b
+		else:
+			points.append(b)
+	if points.size()>1: result.append(points)
+	return result
+
+## The line laser uses four passes for a whole optical route, rather than
+## hundreds of separately tessellated squiggles. Its collision path is unchanged.
 func draw_laser() -> void:
 	var brightness := visual_brightness
-	var segments := beam_segments
-	if segments.is_empty():
-		segments = [beam_start, position]
-	var traveled := 0.0
-	for index in range(0, segments.size(), 2):
-		var a: Vector2 = segments[index] - position
-		var b: Vector2 = segments[index + 1] - position
-		var length := a.distance_to(b)
-		if length <= 0.01:
-			continue
-		var normal := (b - a).normalized().orthogonal()
-		var samples := clampi(ceili(length / 18.0), 2, 32)
-		for layer in range(3):
-			var polygon := PackedVector2Array()
-			var reverse := PackedVector2Array()
-			for sample in range(samples + 1):
-				var t := float(sample) / float(samples)
-				var along := traveled + length * t
-				var wave := sin(along * 0.09 - age * 17.0)
-				var pulse := 0.8 + 0.2 * sin(along * 0.14 + age * 23.0)
-				var sway := wave * 2.1 * sin(t * PI)
-				var half_width: float = [10.0, 3.6, 1.25][layer] * pulse
-				var center := a.lerp(b, t) + normal * sway
-				polygon.append(center + normal * half_width)
-				reverse.append(center - normal * half_width)
-			reverse.reverse()
-			polygon.append_array(reverse)
-			var tint: Color = [Color(0.2, 0.56, 1.0, 0.12), Color(0.35, 0.77, 1.0, 0.65), Color(0.88, 0.97, 1.0, 0.96)][layer]
-			tint.a *= brightness
-			draw_colored_polygon(polygon, tint)
-		traveled += length
+	for points in laser_lines():
+		draw_polyline(points,Color(0.045,0.23,1,0.08*brightness),20,true)
+		draw_polyline(points,Color(0.075,0.37,1,0.22*brightness),9,true)
+		draw_polyline(points,Color(0.12,0.48,1,0.85*brightness),3.5,true)
+		draw_polyline(points,Color(0.36,0.75,1,brightness),1.2,true)
 	if absorbed:
 		var at := contact_point - position
 		var pulse := 0.85 + sin(age * 31.0) * 0.15
 		for layer in range(4, 0, -1):
-			draw_circle(at, float(layer) * 6.0 * pulse, Color(0.35, 0.8, 1.0, 0.075 * float(5 - layer) * brightness))
-		draw_circle(at, 4.0, Color(0.92, 1.0, 1.0, brightness))
+			draw_circle(at, float(layer) * 6.0 * pulse, Color(0.08, 0.44, 1.0, 0.075 * float(5 - layer) * brightness))
+		draw_circle(at, 4.0, Color(0.27, 0.70, 1.0, brightness))
 		for spark in range(8):
 			var phase := fmod(age * 2.0 + float(spark) / 8.0, 1.0)
 			var direction := Vector2.from_angle(float(spark) * 2.39996)
-			draw_circle(at + direction * (5.0 + phase * 22.0), 2.5 * (1.0 - phase), Color(0.65, 0.9, 1.0, (1.0 - phase) * brightness))
+			draw_circle(at + direction * (5.0 + phase * 22.0), 2.5 * (1.0 - phase), Color(0.16, 0.56, 1.0, (1.0 - phase) * brightness))
 
 ## Draw the rocket body and animated exhaust around its current velocity direction.
 func draw_rocket() -> void:
 	var forward := velocity.normalized()
 	var side := Vector2(-forward.y, forward.x)
-	var flame_length := 22.0 + sin(age * 70.0) * 5.0
-	for bead in range(8, -1, -1):
-		var fraction := float(bead) / 8.0
-		var at := -forward * (7.0 + flame_length * fraction)
-		var radius := (4.0 + sin(age * 60.0 + bead) * 0.6) * (1.0 - fraction * 0.7)
-		draw_circle(at, radius * 2.4, Color(0.24, 0.64, 1.0, 0.065 * (1.0 - fraction)))
-		draw_circle(at, radius, Color(0.45, 0.83, 1.0, 1.0 - fraction * 0.8))
-		draw_circle(at, radius * 0.45, Color(0.92, 0.98, 1.0, 1.0 - fraction))
+	var flame_length := 29.0 + sin(age*64.0)*2.0
+	var mouth := -forward*7.0
+	var tail := mouth-forward*flame_length
+	draw_polygon(PackedVector2Array([mouth+side*3.2,tail,mouth-side*3.2]),PackedColorArray([Color(0.06,0.34,1,0.8),Color(0.04,0.22,1,0),Color(0.06,0.34,1,0.8)]))
+	draw_polygon(PackedVector2Array([mouth+side*1.3,mouth-forward*flame_length*0.72,mouth-side*1.3]),PackedColorArray([Color("78c5ff"),Color(0.16,0.5,1,0),Color("78c5ff")]))
+	draw_circle(mouth,2.2,Color("a3dfff"))
 	# Painted metal facets suggest a cylinder without adding 3D meshes or lights.
 	# Keep the reflection on the screen's upper-left side even as a rocket turns.
 	var lit_side := side if side.dot(Vector2(-0.6, -0.8)) >= 0.0 else -side
@@ -193,16 +209,16 @@ func draw_rocket() -> void:
 			side * wing * 8.0 - forward * 9.0,
 			side * wing * 2.0 - forward * 6.0
 		])
-		draw_colored_polygon(fin, Color("718cad") if side.dot(lit_side) * wing > 0.0 else Color("354966"))
-		draw_line(fin[0], fin[1], Color("c0d9ed"), 0.9, true)
+		draw_colored_polygon(fin, Color("2588e8") if side.dot(lit_side) * wing > 0.0 else Color("12459c"))
+		draw_line(fin[0], fin[1], Color("529eff"), 0.9, true)
 	var nose := forward * 13.0
 	var base := -forward * 6.0
 	draw_colored_polygon(PackedVector2Array([
 		nose, lit_side * 4.5 + forward * 3.0, base + lit_side * 3.0, base
-	]), Color("c8e0ef"))
+	]), Color("267aff"))
 	draw_colored_polygon(PackedVector2Array([
 		nose, -lit_side * 4.5 + forward * 3.0, base - lit_side * 3.0, base
-	]), Color("5b7696"))
-	draw_line(nose - forward * 3.0, base + lit_side * 0.7, Color("f0faff"), 1.3, true)
-	draw_line(forward * 3.0 + lit_side * 2.0, -forward * 3.5 + lit_side * 1.8, Color("ffac73"), 1.7, true)
-	draw_line(base - lit_side * 3.0, base + lit_side * 3.0, Color("263447"), 1.5, true)
+	]), Color("103ca4"))
+	draw_line(nose - forward * 3.0, base + lit_side * 0.7, Color("63a9ff"), 1.3, true)
+	draw_line(forward * 3.0 + lit_side * 2.0, -forward * 3.5 + lit_side * 1.8, Color("178bff"), 1.7, true)
+	draw_line(base - lit_side * 3.0, base + lit_side * 3.0, Color("081f66"), 1.5, true)

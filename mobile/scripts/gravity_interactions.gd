@@ -73,6 +73,8 @@ func ripple_distance(well: Node2D) -> float:
 ## exact zero displacement, including in overlapping opposed fields.
 func apply_player_force(delta: float) -> void:
 	var wells := active_wells()
+	for well in wells:
+		well.ensure_capture_duration()
 	# Expiration wins over lethal contact, matching the original boss contract.
 	# A lone last-frame core must not swallow the ship on the frame it closes.
 	if wells.size() == 1 and seconds_left(wells[0]) <= delta:
@@ -84,9 +86,9 @@ func apply_player_force(delta: float) -> void:
 	var neutralised: bool = wells.any(func(well: Node2D) -> bool: return well.neutralise_time > 0.0)
 	if not neutralised:
 		game.ship.position += net_force_for(game.ship) * delta
-	game.ship.target_x = game.ship.position.x
+	game.ship.target_position = game.ship.position
 	for well in wells:
-		if well.kind == "black" and Geometry2D.get_closest_point_to_segment(well.well_position, previous, game.ship.position).distance_to(well.well_position) < core_radius(well) - 2.0:
+		if well.kind == "black" and game.ship.touches_horizon(well.well_position,core_radius(well),previous):
 			game.lose_ship("Caught in the black hole.")
 			return
 		if well.kind == "white" and well.touches_screen_edge():
@@ -171,6 +173,54 @@ func show_accretion(index: int, at: Vector2, radius: float, white: bool, tint: C
 ## This layer occludes every actor inside an event horizon, but stays below HUD.
 func _init() -> void:
 	z_index = 32
+
+## Compile the destruction/field materials while the title loads, instead of
+## paying their first-use driver cost in the middle of a boss explosion.
+## This tiny undisplayed viewport renders once, then releases every warmup node.
+func _ready() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var warmup := SubViewport.new()
+	warmup.size = Vector2i(8, 8)
+	warmup.disable_3d = true
+	warmup.render_target_update_mode = SubViewport.UPDATE_ONCE
+	add_child(warmup)
+	for kind in ["black", "white", "asteroid"]:
+		# Cache and render the spherical hulls during the studio introduction,
+		# so first arrival does not build meshes or compile their material.
+		var artwork := preload("res://scripts/boss_artwork.gd").new()
+		artwork.kind = kind
+		warmup.add_child(artwork)
+		artwork.position = Vector2(4,4)
+		artwork.scale = Vector2.ONE*0.012
+		artwork.refresh(0.5,1.0,false)
+		var sprite := MeshInstance2D.new()
+		sprite.texture = BossCollapse.SHEETS[kind]
+		sprite.mesh = BossCollapse.fracture_mesh()
+		sprite.position = Vector2(4,4)
+		sprite.scale = Vector2.ONE * 0.012
+		sprite.material = BossCollapse.make_finish(kind)
+		sprite.material.set_shader_parameter("effect_time", 0.3)
+		warmup.add_child(sprite)
+	var forge_core := preload("res://scripts/boss_core.gd").new()
+	var capital := preload("res://scripts/colossus_model.gd").new()
+	warmup.add_child(capital)
+	capital.pose(0.5,1.0,false)
+	var capital_surface := Sprite2D.new()
+	capital_surface.texture = capital.texture()
+	capital_surface.position = Vector2(4,4)
+	capital_surface.scale = Vector2.ONE*0.012
+	warmup.add_child(capital_surface)
+	warmup.add_child(forge_core)
+	forge_core.position = Vector2(4, 4)
+	forge_core.scale = Vector2.ONE * 0.045
+	forge_core.refresh(0.5, true)
+	var field := AccretionVisual.new()
+	warmup.add_child(field)
+	field.scale = Vector2.ONE * 0.02
+	field.configure(Vector2(4, 4), 31.0, false, Color("a45cff"), 0.0)
+	await RenderingServer.frame_post_draw
+	warmup.queue_free()
 
 ## Collect every live field once, including the still-living boss's current field.
 func active_wells() -> Array[Node2D]:
@@ -265,7 +315,7 @@ func step(delta: float) -> void:
 			for rock in game.asteroids.duplicate():
 				if rock.position.distance_to(wave.at) <= wave.radius:
 					game.damage_target(rock, "rock", 5)
-			if is_instance_valid(game.boss) and game.boss.body_position.distance_to(wave.at) <= wave.radius:
+			if is_instance_valid(game.boss) and game.target_position(game.boss,"boss").distance_to(wave.at) <= wave.radius:
 				game.damage_target(game.boss, "boss", 5)
 			for shot in game.projectiles.duplicate():
 				if shot.position.distance_to(wave.at) <= wave.radius:
@@ -383,16 +433,19 @@ func update_coalescence_visuals() -> void:
 func _draw() -> void:
 	draw_guard_shield()
 	draw_exits()
+	var wells := active_wells()
+	draw_white_boundary_warning(wells)
+	var flare := 0.5 if game.progress.reduced_effects else 1.0
 	for wave in shockwaves:
 		if wave.age < 0.35:
-			draw_circle(wave.at, 15 + wave.age * 90, Color(0.8, 0.9, 1, 0.7))
+			draw_circle(wave.at, 15 + wave.age * 90, Color(0.8, 0.9, 1, 0.7 * flare))
 		else:
 			var progress: float = clampf((wave.age - 0.35) / 0.75, 0.0, 1.0)
-			draw_soft_light(wave.at, maxf(1.0, wave.radius * progress), Color("b9f8ff"), (1.0 - progress) * 0.18)
+			draw_soft_light(wave.at, maxf(1.0, wave.radius * progress), Color("b9f8ff"), (1.0 - progress) * 0.18 * flare)
 
 	# Always composite opaque cores last. Ships, beam filaments and hull shards
 	# must never show through the event horizon regardless of scene insertion order.
-	for well in active_wells():
+	for well in wells:
 		if well.kind == "black":
 			draw_horizon(well.well_position, core_radius(well), well.hole_color)
 		elif well.kind == "white":
@@ -400,7 +453,58 @@ func _draw() -> void:
 	if game.death_time > 0.0 and game.death_is_gravity:
 		draw_horizon(game.death_target, game.death_radius, game.death_hole_color)
 
-## Visual-only fallback for a shielded escape-cannon impact: no damage or force.
+## Follow the actual net push to the lethal world boundary. The amber combat
+## brackets can sit well inside this line in a panning encounter.
+func draw_white_boundary_warning(wells: Array[Node2D]) -> void:
+	if not game.ship.visible or game.combat.shield_time > 0.0:
+		return
+	var has_white := false
+	var resisted := false
+	var force := Vector2.ZERO
+	var at: Vector2 = game.ship.position
+	for well in wells:
+		has_white = has_white or well.kind == "white"
+		resisted = resisted or well.neutralise_time > 0.0
+		force += force_from_well(well, at)
+	if not has_white or force.length_squared() < 1.0:
+		return
+	force = force.limit_length(180.0)
+	var walls: Rect2 = game.physical_playfield().grow(-game.Boss.EDGE_COLLISION_DISTANCE)
+	var time_x := INF
+	var time_y := INF
+	if absf(force.x) > 0.01:
+		time_x = ((walls.end.x if force.x > 0.0 else walls.position.x)-at.x)/force.x
+	if absf(force.y) > 0.01:
+		time_y = ((walls.end.y if force.y > 0.0 else walls.position.y)-at.y)/force.y
+	var time_to_wall := maxf(0.0, minf(time_x, time_y))
+	var urgency := 1.0-smoothstep(0.0, 1.4, time_to_wall)
+	var steady := 0.46 if resisted else 1.0
+	var tint := Color("bedfff").lerp(Color("ff704e"), urgency)
+	var push := force.normalized()
+	var lateral := push.orthogonal()
+	var view: Rect2 = game.visible_playfield()
+	var cue_inset := Vector2(13.0, 14.0)
+	var tip := (at+push*49.0).clamp(view.position+cue_inset, view.end-cue_inset)
+	var tail := tip-push*9.0
+	var arrow := PackedVector2Array([tail+lateral*7.0, tip, tail-lateral*7.0])
+	draw_polyline(arrow, Color("142238", 0.71*steady), 5.2, true)
+	draw_polyline(arrow, Color(tint, (0.48+urgency*0.42)*steady), 2.0, true)
+	if urgency <= 0.0:
+		return
+	var end := (at+force*time_to_wall).clamp(walls.position, walls.end)
+	var wall_tangent := Vector2.DOWN if time_x < time_y else Vector2.RIGHT
+	var weight := (0.27+urgency*0.64)*steady
+	# Interrupted strokes distinguish the dangerous boundary from the lane marks.
+	for index in range(-4,5):
+		var point := end+wall_tangent*float(index)*19.0
+		if not view.grow(9.0).has_point(point):
+			continue
+		var start := (point-wall_tangent*6.0).clamp(walls.position, walls.end)
+		var finish := (point+wall_tangent*6.0).clamp(walls.position, walls.end)
+		draw_line(start, finish, Color("ff582e", weight*0.26), 7.0, true)
+		draw_line(start, finish, Color("ffe3cd", weight), 2.1, true)
+
+## Expand the flash where two white fields meet.
 func visual_shockwave(at: Vector2) -> void:
 	shockwaves.append({"at": at, "age": 0.35, "radius": 190.0, "fired": true, "visual_only": true})
 
@@ -412,8 +516,12 @@ func add_exit(at: Vector2, kind: String, size: float) -> void:
 
 ## The visual clock keeps exit effects finite without keeping a gravity force alive.
 func visual_step(delta: float) -> void:
+	if game.state == game.State.LOST:
+		for wave in shockwaves.duplicate():
+			wave.age += delta
+			if wave.age >= 1.1: shockwaves.erase(wave)
 	for collapse in collapses.duplicate():
-		if game.state != game.State.PLAYING:
+		if game.state not in [game.State.PLAYING,game.State.LOST]:
 			collapses.erase(collapse)
 			collapse.queue_free()
 		else:
@@ -471,6 +579,8 @@ func draw_soft_light(at: Vector2, radius: float, tint: Color, alpha: float) -> v
 ## Black: contract first, then release. White: immediate outward energy and two
 ## expanding folds. All counts are fixed so larger charges cost no extra geometry.
 func draw_exits() -> void:
+	var reduced: bool = game.progress.reduced_effects
+	var flare := 0.5 if reduced else 1.0
 	for effect in exits:
 		var age: float = effect.age
 		var black: bool = effect.kind == "black"
@@ -480,7 +590,7 @@ func draw_exits() -> void:
 			draw_circle(effect.at, maxf(0.1, effect.radius * (1.0 - age / 0.55)), Color("01030a"))
 		if outward_age >= 0.0:
 			var t := clampf(outward_age / 0.65, 0, 1)
-			draw_soft_light(effect.at, 22.0 + sqrt(t) * (effect.radius + 185.0), tint, (1.0 - t) * (0.28 if not black else 0.18))
+			draw_soft_light(effect.at, 22.0 + sqrt(t) * (effect.radius + 185.0), tint, (1.0 - t) * (0.28 if not black else 0.18) * flare)
 			# White departure immediately releases the compressed screen bubble.
-			if not black:
+			if not black and not reduced:
 				draw_rect(Rect2(Vector2.ZERO, game.arena), Color("d8f9ff", pow(1.0 - t, 4.0) * 0.22))

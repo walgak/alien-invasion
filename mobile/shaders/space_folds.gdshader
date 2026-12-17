@@ -6,6 +6,8 @@ render_mode unshaded;
 
 uniform sampler2D celestial_texture : repeat_disable, filter_linear;
 uniform vec2 arena_size = vec2(540.0, 960.0);
+uniform float camera_left = 0.0;
+uniform float wind_pan = 0.0;
 uniform int lens_count = 0;
 uniform vec4 lenses[8]; // center, influence radius, strength
 uniform vec4 lens_styles[8]; // core radius, direction, object flag, simulation time
@@ -15,7 +17,10 @@ uniform float wave_length = 112.0;
 uniform int strand_count = 0;
 uniform vec4 strands[6]; // boss/tail endpoint, rock/cannon endpoint
 uniform vec4 strand_styles[6]; // width, strength, simulation time, travel direction
+uniform int tap_ripple_count = 0;
+uniform vec4 tap_ripples[16]; // fixed ship origin, outward radius, lifetime strength
 uniform float refraction_strength : hint_range(0.0, 1.0) = 1.0;
+uniform float effect_glow : hint_range(0.0, 1.0) = 1.0;
 uniform float edge_strength = 0.0;
 uniform float edge_release = 0.0;
 uniform float screen_corner_radius = 0.0;
@@ -46,7 +51,8 @@ vec4 solar_wind(vec2 pixel) {
 void fragment() {
 	// Sum a bounded set of well/rock lenses and tethers before sampling the sky once.
 	// Final red/blue offset samples add subtle dispersion along the same displacement.
-	vec2 pixel = UV * arena_size;
+	vec2 screen = UV * arena_size;
+	vec2 pixel = screen + vec2(camera_left,0.0);
 	vec2 displacement = vec2(0.0);
 	vec3 gleam = vec3(0.0);
 	float shade = 0.0;
@@ -130,6 +136,25 @@ void fragment() {
 		shade += (ring_mode ? throat * 0.008 : (trough * 0.2 + throat * 0.15)) * lens.w;
 		dispersion += (ring_mode ? ring_envelope * (shield_mode ? 0.012 : 0.1) : (crest + rim) * 0.20) * lens.w;
 	}
+	// One localized ridge per press, never an oscillating held-finger field.
+	// These share the existing sky samples and stay independent of well slots.
+	for (int i = 0; i < 16; i++) {
+		if (i >= tap_ripple_count) { break; }
+		vec4 front = tap_ripples[i];
+		vec2 delta = pixel-front.xy;
+		float radius = length(delta);
+		float distance_to_front = radius-front.z;
+		if (front.w <= 0.0 || radius<0.5 || abs(distance_to_front)>42.0) { continue; }
+		vec2 normal = delta/radius;
+		float profile = distance_to_front/14.0;
+		float ridge = exp(-profile*profile);
+		displacement -= normal*profile*ridge*11.0*front.w;
+		float light = exp(-pow((distance_to_front+4.0)/5.0,2.0));
+		float dark = exp(-pow((distance_to_front-5.0)/8.0,2.0));
+		gleam += vec3(0.25,0.66,1.0)*light*0.035*front.w;
+		shade += dark*0.12*front.w;
+		dispersion += ridge*0.08*front.w;
+	}
 	for (int i = 0; i < 6; i++) {
 		if (i >= strand_count) { break; }
 		vec4 strand = strands[i];
@@ -163,7 +188,7 @@ void fragment() {
 	// refraction replaces painted boundary lines; release discharges the same
 	// edge field with light whenever any white hole expires or annihilates.
 	if (edge_strength > 0.0 || edge_release > 0.0) {
-		vec2 centered = pixel - arena_size * 0.5;
+		vec2 centered = screen - arena_size * 0.5;
 		vec2 q = abs(centered) - (arena_size * 0.5 - vec2(7.0 + screen_corner_radius));
 		vec2 outside = max(q, vec2(0.0));
 		float distance_inside = -(length(outside) + min(max(q.x, q.y), 0.0) - screen_corner_radius);
@@ -189,7 +214,7 @@ void fragment() {
 	vec2 fringe=normalize(displacement+vec2(0.0001))*min(dispersion,0.65)*refraction_strength/arena_size;
 	sky.r=texture(celestial_texture,clamp(warped_uv+fringe,half_pixel,vec2(1.0)-half_pixel)).r;
 	sky.b=texture(celestial_texture,clamp(warped_uv-fringe,half_pixel,vec2(1.0)-half_pixel)).b;
-	vec4 wind=solar_wind(warped_uv*arena_size);
-	vec3 color=sky.rgb*(1.0-min(shade*0.08,0.12))+wind.rgb+gleam;
+	vec4 wind=solar_wind(warped_uv*arena_size+vec2(wind_pan,0.0));
+	vec3 color=sky.rgb*(1.0-min(shade*0.08,0.12))+wind.rgb+gleam*effect_glow;
 	COLOR=vec4(color,1.0);
 }

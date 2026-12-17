@@ -33,7 +33,7 @@ func run() -> void:
 	root.add_child(game)
 	game.set_process(false)
 	game.set_physics_process(false)
-	game.progress.best_by_mode["endless"] = 1000
+	game.progress.best_by_mode[game.flight_record_key()] = 1000
 	game.progress.sound_enabled = false
 	game.progress.vibration_enabled = false
 	game.sound.enabled = false
@@ -60,7 +60,7 @@ func run() -> void:
 	game.add_score(400)
 	check(game.interface.hud_score_lines().size()==2,"matching the record retains both scores until it is beaten")
 	game.add_score(1)
-	check(game.progress.best_for("endless")==1001 and game.interface.hud_score_lines()==PackedStringArray(["001001"]),"beating the record leaves one live score even while the saved record updates")
+	check(game.progress.best_for(game.flight_record_key())==1001 and game.interface.hud_score_lines()==PackedStringArray(["001001"]),"beating the record leaves one live score even while the saved record updates")
 	await capture("02-new-record-single-score")
 	game.add_score(50)
 	check(game.interface.hud_score_lines()==PackedStringArray(["001051"]),"the lone record score keeps updating")

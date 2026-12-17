@@ -61,30 +61,30 @@ func run() -> void:
 	check(is_equal_approx(well.remaining, 3.0), "minimum charge lasts three seconds")
 	well.finish_well()
 	well = player_field(Vector2(270, 400), 5.0)
-	check(is_equal_approx(well.remaining, 7.5) and is_equal_approx(well.well_scale, 1.8 * sqrt(5.0)), "maximum lifetime and size remain unchanged")
+	check(is_equal_approx(well.remaining, 7.5) and is_equal_approx(well.well_scale, 1.35), "a maximum-charge well starts at its authored duration and scale")
 	fresh()
-	game.ship.position = Vector2(120, 250)
-	game.ship.target_x = 120.0
+	game.ship.reset_ship(Vector2(120, 250))
 	well = field("black", Vector2(400, 500), 0.01)
+	well.lifetime_initialized = true
+	game.combat.shield_time = 10.0
 	well.step(0.02)
 	check(game.returning_to_cruise, "ordinary black-hole expiration schedules recovery above screen midpoint")
 	game._physics_process(0.1)
 	check(game.ship.position.y > 250.0 and game.ship.position.x == 120.0, "recovery moves smoothly down and preserves X")
 	fresh()
-	game.ship.position = Vector2(105, 230)
-	game.ship.target_x = 105.0
+	game.ship.reset_ship(Vector2(105, 230))
 	well = player_field(Vector2(440, 400))
 	well.step(0.0)
 	check(not well.origins.has(game.ship.get_instance_id()), "a player hole never stores an upper-screen ship return destination")
 	var other := field("black", Vector2(100, 500))
-	well.finish_well()
 	game.combat.shield_time = 10.0
+	well.finish_well()
 	game._physics_process(0.1)
 	check(is_equal_approx(game.ship.position.y, 230.0), "recovery waits for overlapping gravity even with a collected shield")
 	other.return_to_firefight()
 	for i in range(30):
 		game._physics_process(0.1)
-	check(is_equal_approx(game.ship.position.y, game.cruise_position().y) and game.ship.position.x == 105.0, "last overlapping field restores normal cruise height only")
+	check(is_equal_approx(game.ship.position.y, game.flight_bounds().position.y) and game.ship.position.x == 105.0, "last overlapping field restores the nearest legal flight altitude and preserves X")
 	fresh()
 	well = player_field(Vector2(270, 400))
 	game.spawn_enemy(Vector2(270, 400), Vector2.ZERO)

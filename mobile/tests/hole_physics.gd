@@ -103,7 +103,10 @@ func run_checks() -> void:
 	check(game.ship.position.distance_to(pushed_position) <= 260.0 / 60.0 + 0.01, "white-hole recovery uses bounded physical movement")
 	for frame in range(60):
 		game._physics_process(1.0 / 60.0)
-	check(not game.returning_to_cruise and is_equal_approx(game.ship.position.y, game.cruise_position().y), "recovery finishes at the normal flight position before the next attack")
+	var flight: Rect2 = game.flight_bounds()
+	var restored: Vector2 = game.ship.position
+	check(not game.returning_to_cruise and restored.is_equal_approx(restored.clamp(flight.position, flight.end)),
+		"recovery finishes inside the flight area before the next attack")
 	# A resize must preserve the vertical ship/hole separation, not collapse it.
 	prepare("white")
 	game.boss.step(0.2)

@@ -80,16 +80,19 @@ func run() -> void:
 	game.update_enemies(0.001)
 	check(game.lives == 2 and game.state == game.State.PLAYING, "alien collision costs exactly one life")
 	fresh()
-	game.spawn_enemy(Vector2(270, 1020), Vector2.ZERO)
+	game.kills_since_drop = 9
+	game.combat.gravity_charge = 9.0
+	game.spawn_enemy(Vector2(270, game.arena.y + game.Enemy.HIT_RADIUS - 1.0), Vector2.DOWN * 150.0)
 	game.update_enemies(0.01)
-	check(game.projectiles.size() == 1 and game.projectiles[0].kind == "doom", "escaped alien fires visible doom cannon")
+	check(game.enemies.is_empty() and game.projectiles.is_empty() and game.run_events.get("alien_escaped",0) == 1, "bottom exit records one escape without firing")
 	tick(0.4)
-	check(game.state == game.State.LOST, "doom cannon causes instant loss on arrival")
+	check(game.state == game.State.PLAYING and game.lives == 3 and game.run_events.get("alien_escaped",0) == 1, "escape keeps flight and hull intact without repeating the event")
+	check(game.score == 0 and game.combat.gravity_charge == 9.0 and game.kills_since_drop == 9 and game.pickups.is_empty(), "escape gives no score, gravity charge, or support-drop progress")
 	fresh()
 	game.combat.shield_time = 10
-	game.spawn_escape_cannon(Vector2(270, 1000))
+	game.spawn_hostile_shot(game.ship.position+Vector2(0,-140), Vector2.DOWN * 260.0)
 	tick(0.4)
-	check(game.state == game.State.PLAYING and game.lives == 3, "shield blocks doom cannon")
+	check(game.state == game.State.PLAYING and game.lives == 3, "shield protects against an aimed hostile shot")
 	game.spawn_asteroid(game.ship.position, Vector2.ZERO, 20)
 	game.update_asteroids(0.01)
 	game.damage_ship()
@@ -129,6 +132,7 @@ func run() -> void:
 	fresh()
 	game.begin_boss("black")
 	game.boss.step(1.5)
+	game.boss.body_position = Vector2(270,286)
 	game.ship.position.x = game.boss.body_position.x
 	game.combat.collect_laser()
 	game.combat.activate_laser()
@@ -158,9 +162,9 @@ func run() -> void:
 	game.combat.release(0, Vector2(270, 400))
 	game.combat.step(game.combat.GRAVITY_PREPARATION)
 	var well: Node2D = game.lingering_wells[0]
-	check(well.charge == 5 and not well.holds_steering(), "kill charge caps at size five and first launches a rocket")
+	check(well.charge == 1 and game.combat.gravity_charge == 40.0 and not well.holds_steering(), "full gravity bank launches one rocket and keeps four shots")
 	well.step(1)
-	check(well.holds_steering() and well.remaining == 7.5, "lifetime starts on implosion")
+	check(well.holds_steering() and well.remaining == 3.0, "nearby individual-shot lifetime starts on implosion")
 	fresh()
 	game.spawn_enemy(Vector2(20, 180), Vector2.ZERO)
 	enemy = game.enemies[0]
@@ -172,14 +176,15 @@ func run() -> void:
 	game.combat.step(game.combat.GRAVITY_PREPARATION)
 	well = game.lingering_wells[0]
 	well.step(1)
-	check(is_equal_approx(well.well_scale, 1.8) and well.remaining == 3.0, "minimum kill charge matches boss death-well size and lasts three seconds")
+	check(is_equal_approx(well.well_scale, 0.9) and well.remaining == 3.0, "minimum kill charge makes a compact core and lasts three seconds")
+	well.active_age = 0.1
+	var expected: Vector2 = game.gravity_fields.force_from_well(well,enemy.position)*0.1
+	well.active_age = 0.0
 	well.step(0.1)
-	check(enemy.position.distance_to(original) < 9.0 and enemy.position.distance_to(original) > 7.0, "pull accelerates gently below the original ninety-pixel speed")
-	var before_large: Vector2 = enemy.position
+	check(enemy.position.is_equal_approx(original+expected), "player well uses the shared distance-weighted pull")
+	var before_large: Vector2 = game.gravity_fields.force_from_well(well,enemy.position)
 	well.well_scale *= 2
-	well.active_age = 0.0 # Compare equal attack ages, independently of core size.
-	well.step(0.1)
-	check(is_equal_approx(enemy.position.distance_to(before_large), before_large.distance_to(original)), "larger gravity core does not increase pull speed")
+	check(game.gravity_fields.force_from_well(well,enemy.position).is_equal_approx(before_large), "larger gravity core does not increase pull speed")
 	well.well_scale /= 2
 	var shot = game.weapons.spawn_shot(game, Vector2(100, 500), Vector2.UP * 850)
 	game.bend_projectile(shot, 0.1)

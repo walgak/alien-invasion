@@ -11,6 +11,7 @@ var charge := 1.0
 var well_scale := 0.9
 var animation_time := 0.0
 var remaining := 0.0
+var lifetime_initialized := false
 var neutralise_time := 0.0
 var origins: Dictionary[int, Vector2] = {}
 ## Stable instance IDs survive deletion; never use freed Nodes as dictionary keys.
@@ -28,6 +29,26 @@ static func scale_for_charge(value: float) -> float:
 ## Charge determines presentation and duration; it never raises pulling force.
 func lifetime_for_charge() -> float:
 	return lerpf(MIN_LIFETIME, MAX_LIFETIME, (clampf(charge, 1.0, 5.0) - 1.0) / 4.0)
+
+## A far well must have time to reach the ship, even at its weakest initial pull.
+## Set this once when it opens; moving/resisting never continually tops it up.
+## Nearby wells retain their charge-based lifetime, including merged well rules.
+func ensure_capture_duration() -> void:
+	if phase != "active" or lifetime_initialized:
+		return
+	lifetime_initialized = true
+	var distance: float = well_position.distance_to(game.ship.position)
+	if distance < game.arena.y * 0.5:
+		return
+	var horizon: float = maxf(1.0, game.gravity_fields.core_radius(self) - 2.0)
+	var travel := 0.0
+	while distance > horizon:
+		var segment := minf(8.0, distance - horizon)
+		var weight := clampf(220.0 / maxf(distance, 80.0), 0.35, 1.8)
+		var speed := minf(180.0, PULL_SPEED * 0.86 * weight)
+		travel += segment / speed
+		distance -= segment
+	remaining = maxf(remaining, travel * 1.12 + 1.0) + 3.0
 
 ## Only the active well takes over controls; its traveling rocket does not.
 func holds_steering() -> bool:
@@ -52,6 +73,7 @@ func step(delta: float) -> void:
 			phase = "active"
 			remaining = lifetime_for_charge()
 			well_scale = scale_for_charge(charge)
+			ensure_capture_duration()
 			game.sound.play_effect("rift")
 			game.combat.vibrate("black_spawn")
 		queue_redraw()
@@ -64,7 +86,7 @@ func step(delta: float) -> void:
 	actors.append_array(game.enemies)
 	actors.append_array(game.pickups)
 	for actor in actors:
-		if not is_instance_valid(actor) or actor.is_queued_for_deletion():
+		if not is_instance_valid(actor) or actor.is_queued_for_deletion() or game.electron_beam.stunned(actor):
 			continue
 		var id: int = actor.get_instance_id()
 		if not origins.has(id):
@@ -88,7 +110,7 @@ func step(delta: float) -> void:
 			continue
 		if actor.position.distance_to(well_position) < game.gravity_fields.core_radius(self) * (29.0 / 31.0):
 			if game.enemies.has(actor):
-				game.destroy_enemy(actor, false)
+				game.destroy_enemy(actor, false, "gravity")
 			elif game.pickups.has(actor):
 				game.pickups.erase(actor)
 				actor.queue_free()

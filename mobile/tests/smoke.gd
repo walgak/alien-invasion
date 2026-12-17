@@ -83,11 +83,11 @@ func run_checks() -> void:
 	game.progress.save()
 	game.toggle_sound()
 	var reopened = Progress.new()
-	check(reopened.best_for("endless") == 1500 and reopened.sound_enabled == game.progress.sound_enabled, "best score and sound preference survive a reload")
+	check(reopened.best_for(game.flight_record_key()) == 1500 and reopened.sound_enabled == game.progress.sound_enabled, "best score and sound preference survive a reload")
 	# These accelerated checks exercise settings, not real-time audio playback.
 	game.sound.enabled = false
 	game.start_run()
-	check(game.progress.best_for("endless") == 1500 and game.score == 0, "a new run preserves only the personal best")
+	check(game.progress.best_for(game.flight_record_key()) == 1500 and game.score == 0, "a new run preserves only the personal best")
 	var shot = Projectile.new()
 	shot.previous_position = Vector2(100, 500)
 	shot.position = Vector2(100, 100)
@@ -125,6 +125,10 @@ func run_checks() -> void:
 		for i in range(400):
 			if game.state != game.State.PLAYING:
 				break
+			# The shared field controller owns force and contact; boss.step()
+			# advances only the attack timer. Match the gameplay update order.
+			game.gravity_fields.step(1.0 / 60.0)
+			game.gravity_fields.apply_player_force(1.0 / 60.0)
 			game.boss.step(1.0 / 60.0)
 		check(game.state == game.State.LOST and game.lives == 0, mode + " hole is lethal when the pilot does not resist")
 		game.start_run(mode)
@@ -133,6 +137,8 @@ func run_checks() -> void:
 		for i in range(330):
 			if i % 12 == 0:
 				game.boss.resist()
+			game.gravity_fields.step(1.0 / 60.0)
+			game.gravity_fields.apply_player_force(1.0 / 60.0)
 			game.boss.step(1.0 / 60.0)
 		check(game.state == game.State.PLAYING and game.boss.phase == "firefight", mode + " hole can be survived with five taps per second")
 		game.boss.phase = "active"
@@ -166,7 +172,7 @@ func run_checks() -> void:
 	game.remove_asteroid(game.asteroids[0])
 	game.boss.summon_asteroid()
 	rock = game.asteroids[0]
-	var offscreen: bool = rock.position.x < 0 or rock.position.x > game.arena.x or rock.position.y < 0 or rock.position.y > game.arena.y
+	var offscreen: bool = not game.boss_playfield().has_point(rock.position)
 	check(offscreen and rock.health in [5, 8, 12] and rock.motion_phase == "pull", "asteroid boss pulls a three-class rock in from offscreen")
 	game.boss.body_position = Vector2(180, 310)
 	game.update_asteroids(0.0)
@@ -193,7 +199,7 @@ func run_checks() -> void:
 	check(game.lives == 3, "a dodged asteroid does not damage the ship")
 	game.boss.take_hit(game.boss.max_health)
 	check(game.state == game.State.PLAYING and not is_instance_valid(game.boss) and game.score == 1525, "destroying the boss continues the endless run")
-	check(game.progress.best_for("endless") >= 1525, "boss points count toward the endless record")
+	check(game.progress.best_for(game.flight_record_key()) >= 1525, "boss points count toward the endless record")
 	print("%d CHECKS PASSED; %d FAILED" % [checks, failures])
 	game.free()
 	DirAccess.remove_absolute(save_path)

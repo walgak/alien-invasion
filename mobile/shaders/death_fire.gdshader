@@ -1,6 +1,7 @@
 shader_type canvas_item;
 render_mode unshaded, blend_add;
 uniform float age = 0.0;
+uniform float light_strength = 1.0;
 
 float hash(vec2 p) { return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
 float noise(vec2 p) {
@@ -21,7 +22,7 @@ void fragment() {
 	vec3 flame=mix(ember,vec3(1.0,0.70,0.22),smoothstep(0.57,0.97,heat));
 	// Keep flame detail orange against bright nebulae instead of clipping the
 	// whole fireball to white. Only the short initial ignition flashes white.
-	flame=mix(flame,vec3(1.0,0.95,0.78),exp(-t*25.0)*exp(-dot(q,q)*4.0));
+	flame=mix(flame,vec3(1.0,0.95,0.78),exp(-t*25.0)*exp(-dot(q,q)*4.0)*light_strength);
 	float glow=exp(-dot(q,q)*2.3)*(1.0-t)*0.18;
-	COLOR=vec4(flame,(body+glow)*0.83);
+	COLOR=vec4(flame,(body+glow)*0.83*light_strength);
 }

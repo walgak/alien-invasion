@@ -96,7 +96,7 @@ func run() -> void:
 	enemy=game.spawn_enemy(game.ship.position+Vector2(0,-150),Vector2(0,5000))
 	enemy.zigzag=false
 	game.update_enemies(0.1)
-	check(not game.enemies.has(enemy) and game.projectiles.is_empty(),"fast ship crossing the dome is zapped before it can fire an escape cannon")
+	check(not game.enemies.has(enemy) and game.projectiles.is_empty() and game.run_events.get("alien_escaped",0)==0,"fast ship crossing the dome is zapped before its escape counts")
 	fresh()
 	enemy=game.spawn_enemy(game.ship.position,Vector2.ZERO)
 	game.handle_alien_collision(enemy)
